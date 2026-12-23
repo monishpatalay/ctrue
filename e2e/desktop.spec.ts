@@ -71,6 +71,12 @@ test('a walkthrough moves through its steps and explains one on request', async 
   expect(asked[0]).toMatchObject({ mode: 'walkthrough', topic: 'coding', question: 'Explain two sum step by step' });
   await page.getByRole('button', { name: 'Next →' }).click();
   await expect(page.locator('.walk-step h3')).toHaveText('Hash map');
+  const copy = page.getByRole('button', { name: 'Copy code' });
+  await copy.evaluate(button => button.click());
+  expect(await calls(page, 'copy')).toHaveLength(0);
+  await copy.focus();
+  await page.keyboard.press('Enter');
+  expect(await calls(page, 'copy')).toEqual([{ name: 'copy', args: [STEPS[1].code] }]);
   await page.getByRole('button', { name: 'Explain this step' }).click();
   await expect(page.getByText('DEEPER EXPLANATION')).toBeVisible();
   expect(asked[1].mode).toBe('coding');
@@ -578,6 +584,7 @@ test('starting again after End session is a new call; what is typed stays', asyn
   await page.getByRole('button', { name: /Generate answer/ }).click();
   await expect(page.locator('.answer-text')).toContainText('About the old call');
   await page.getByRole('button', { name: 'End session' }).click();
+  await expect.poll(async () => String((await calls(page, 'saveCall')).at(-1)?.args[0])).toContain('"ended":true');
   await question(page).fill('About the new call');
   await page.getByRole('button', { name: /Start session/ }).click();
   await expect(page.locator('.answer-text')).toHaveCount(0);
@@ -650,4 +657,16 @@ test('a walkthrough that never finishes stops after three tries, says so, and Re
   await page.getByRole('button', { name: 'Retry from here' }).click();
   await expect(page.getByText('Step 1 of 3')).toBeVisible();
   await expect(page.locator('.walk-error')).toHaveCount(0);
+});
+
+test('starting after a restarted ended call does not send previous context', async ({ page }) => {
+  const asked = await answers(page);
+  await demo(page, { call: JSON.stringify({ ...JSON.parse(savedTwoHours()), ended: true }) });
+  await expect(page.getByText(/^Your call from .* is still here$/)).toBeVisible();
+  await page.getByRole('button', { name: /Start session/ }).click();
+  await expect(page.locator('.transcript-final')).toHaveCount(0);
+  await question(page).fill('Fresh question');
+  await page.getByRole('button', { name: /Generate answer/ }).click();
+  await expect(page.locator('.answer-text')).toContainText('Fresh question');
+  expect(asked[0].context).toBe('');
 });

@@ -1,4 +1,4 @@
-import { Button } from './Button';
+import { Button, copyText } from './Button';
 import { Markdown } from './Markdown';
 import { stepsMatchFinal, type WalkStep } from './steps';
 
@@ -27,7 +27,7 @@ export function Walkthrough({ steps, index, onIndex, loading, error, onRetry, on
         <div className="eyebrow">{step.kind === 'final' ? 'COMPLETE SOLUTION' : step.phase === 'design' ? 'ADD THIS' : 'WRITE THIS'}{step.action === 'replace' ? <span className="walk-tag replace">Replace</span> : step.action === 'add' && step.kind === 'step' ? <span className="walk-tag">Add</span> : null}</div>
         {step.action === 'replace' && step.replaces && <><p className="fine-print">Replace these lines:</p><pre className="walk-old"><code>{step.replaces}</code></pre><p className="fine-print">With:</p></>}
         <pre><code>{step.code}</code></pre>
-        <Button key={index} className="ghost walk-copy" done="Copied" onClick={() => navigator.clipboard.writeText(step.code!)}>Copy code</Button>
+        <Button key={index} className="ghost walk-copy" done="Copied" onClick={event => copyText(event, step.code!)}>Copy code</Button>
       </section>}
       {step.why && <p className="walk-why"><strong>Why:</strong> {step.why}</p>}
       {step.breaks && <p className="walk-why"><strong>Without it:</strong> {step.breaks}</p>}

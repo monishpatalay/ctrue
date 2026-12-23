@@ -22,8 +22,8 @@ export function keepArrowPointer(target: BrowserWindow) {
     const cursor = getClass('NSCursor'), arrow = send(cursor, selector('arrowCursor')), set = selector('set'), hide = selector('setHiddenUntilMouseMoves:');
     target.webContents.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseMove' || mouse.type === 'mouseEnter') send(arrow, set); });
     // setImmediate runs after Chromium has finished with the key press, so the NO lands after its YES.
-    target.webContents.on('before-input-event', (_event, input) => { if (input.type === 'keyDown') setImmediate(() => sendBool(cursor, hide, false)); });
-  } catch (error) {
-    console.error('Could not keep the pointer an arrow over the pop-up:', error);
+    target.webContents.on('before-input-event', (_event, input) => { if (target.isFocused() && input.type === 'keyDown') setImmediate(() => sendBool(cursor, hide, false)); });
+  } catch {
+    console.error('Could not keep the pointer an arrow over the pop-up.');
   }
 }

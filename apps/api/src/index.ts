@@ -22,7 +22,7 @@ const configured={auth:!!(env.DATABASE_URL&&authBase),ai:!!env.OPENAI_API_KEY};
 // Production needs sign-in, the database and an OpenAI key for the owner.
 if(env.NODE_ENV==='production'&&!(configured.auth&&configured.ai)) throw new Error('Production requires Neon and OpenAI credentials');
 const pool=configured.auth?new pg.Pool({connectionString:env.DATABASE_URL,max:10,connectionTimeoutMillis:10000,query_timeout:10000}):null;
-pool?.on('error',error=>console.error('Database connection error:',error.message));
+pool?.on('error',()=>console.error('Database connection error'));
 // Neon Auth signs browser JWTs with EdDSA; issuer and audience are the Auth URL's origin.
 const jwks=authBase?createRemoteJWKSet(new URL(`${authBase}/.well-known/jwks.json`)):null, issuer=authBase?new URL(authBase).origin:'';
 // METERING=false makes the app free: sessions track time but never spend or require credits.
@@ -34,7 +34,7 @@ async function sql<T extends pg.QueryResultRow=pg.QueryResultRow>(text:string,va
   catch(e) {
     // P0001 is a deliberate RAISE from the metering functions; anything else is an outage.
     const {code,message=''}=e as {code?:string;message?:string};
-    if(code!=='P0001'){console.error('Database query failed:',message);throw new HttpError(503,'Database unavailable');}
+    if(code!=='P0001'){console.error('Database query failed');throw new HttpError(503,'Database unavailable');}
     throw new HttpError(message.includes('Credits')?402:message.includes('not found')?404:message.includes('Another')?409:400,message);
   }
 }
@@ -58,7 +58,7 @@ async function authenticate(token:string):Promise<User> {
       return {id:payload.sub,email:typeof payload.email==='string'?payload.email:undefined,desktop:false};
     } catch(e) {
       if(e instanceof errors.JOSEError&&!(e instanceof errors.JWKSTimeout)&&!(e instanceof errors.JWKSInvalid)&&e.code!=='ERR_JOSE_GENERIC')throw new HttpError(401,'Sign in again');
-      console.error('Neon Auth key lookup failed:',e instanceof Error?e.message:e);throw new HttpError(503,'Authentication service unavailable');
+      console.error('Neon Auth key lookup failed');throw new HttpError(503,'Authentication service unavailable');
     }
   }
   // Anything else is refused before it costs a database query.
@@ -103,15 +103,14 @@ async function aiKey(uid:string,supplied:unknown):Promise<string> {
   if(supplied===undefined||supplied==='')throw new HttpError(402,'Add your OpenAI API key in the Ctrue desktop app (Preferences) to get answers');
   return openaiKey(supplied);
 }
-// OpenAI's messages can quote part of a key or an org/project id; never log or relay those (API-25).
-const redact=(text:string)=>text.replace(/\b(sk|org|proj)-[A-Za-z0-9_*-]+/g,'[redacted]');
+// Provider errors may echo user input. Only expose locally defined messages.
 function providerError(e:unknown) {
   if(e instanceof HttpError)return e;
   const status=typeof e==='object'&&e!==null&&'status' in e?e.status:undefined;
   if(status===401)return new HttpError(402,'Your OpenAI API key was rejected. Check it in Preferences');
   if(status===429)return new HttpError(429,'Your OpenAI account hit its rate limit or has no credit left');
   if(status===404||(e instanceof OpenAI.APIError&&e.code==='model_not_found'))return new HttpError(400,"Your OpenAI account can't use this AI model yet. Choose another in Preferences");
-  if(e instanceof OpenAI.APIError)return new HttpError(502,`OpenAI error: ${redact(e.message)}`);
+  if(e instanceof OpenAI.APIError)return new HttpError(502,'AI request failed. Please try again.');
   return e;
 }
 async function profile(uid:string,facts?:string) {
@@ -125,6 +124,7 @@ async function profile(uid:string,facts?:string) {
 const trustedProxies=Number(env.TRUST_PROXY||0);
 if(!Number.isInteger(trustedProxies)||trustedProxies<0||trustedProxies>5)throw new Error('Invalid TRUST_PROXY');
 const app=express();app.disable('x-powered-by');app.set('trust proxy',trustedProxies);
+app.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
 app.use(cors({origin(origin,cb){cb(originAllowed(origin)?null:new HttpError(403,'Origin denied'),originAllowed(origin));}}));
 app.get('/health',(_req,res)=>res.json({status:'ok',mode:demo?'demo':'live',configured}));
 // An address with 60 failed sign-ins this minute is refused before its body is even parsed.
@@ -198,7 +198,7 @@ app.post('/answers',async(req,res,next)=>{
     // A client that left during the checks above already fired 'close', which listeners never see; stop here.
     if(req.socket.destroyed)return;
     const facts=(await profile(u.id)).facts;
-    res.setHeader('Content-Type','text/event-stream');res.setHeader('Cache-Control','no-cache');res.setHeader('X-Accel-Buffering','no');res.flushHeaders();
+    res.setHeader('Content-Type','text/event-stream');res.setHeader('X-Accel-Buffering','no');res.flushHeaders();
     const send=(event:string,data:unknown)=>{if(!res.destroyed)res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);};
     // Every 5 s (a pause stops the answer within 5 s); one check at a time so a slow database cannot pile them up.
     let checking=false;
@@ -208,17 +208,17 @@ app.post('/answers',async(req,res,next)=>{
     else {
       const scanner=new StepScanner();
       const model=chosen||env.OPENAI_MODEL||'gpt-4.1-mini';
-      const stream=await new OpenAI({apiKey:key}).responses.create({model:model,instructions:walk?walkPrompt(topic,language):prompt(mode,facts,spoken),...(walk?{text:{format:{type:'json_schema' as const,name:'walkthrough',schema:WALK_SCHEMA,strict:true}}}:{}),input:[{role:'user',content:[{type:'input_text',text:`${walk?'Recent context:':'The call so far, oldest first. [h:mm:ss] is the time since it began; speakers are not labelled, and "Ctrue answered" marks answers suggested to the user. Use it whenever the question refers back, such as "the first question" or "what I asked an hour ago":'}\n${context}\n${spoken?`Transcript of what was just said on the call (not necessarily a question):\n${question}\n\nIf nothing in this transcript asks the user a question or makes a request of them, reply with exactly NO_QUESTION and nothing else.`:`Question:\n${question}`}${pictures.length>1?`\n\nThe ${pictures.length} screenshots are consecutive parts of the same page, in order; read them together.`:''}\n\nReply in English only, even if the text above is in another language.`},...pictures.map(url=>({type:'input_image' as const,image_url:url,detail:'auto' as const}))]}],stream:true,max_output_tokens:walk?8000:2500,store:false},{signal:abort.signal});
+      const stream=await new OpenAI({apiKey:key,logLevel:'off'}).responses.create({model:model,instructions:walk?walkPrompt(topic,language):prompt(mode,facts,spoken),...(walk?{text:{format:{type:'json_schema' as const,name:'walkthrough',schema:WALK_SCHEMA,strict:true}}}:{}),input:[{role:'user',content:[{type:'input_text',text:`${walk?'Recent context:':'The call so far, oldest first. [h:mm:ss] is the time since it began; speakers are not labelled, and "Ctrue answered" marks answers suggested to the user. Use it whenever the question refers back, such as "the first question" or "what I asked an hour ago":'}\n${context}\n${spoken?`Transcript of what was just said on the call (not necessarily a question):\n${question}\n\nIf nothing in this transcript asks the user a question or makes a request of them, reply with exactly NO_QUESTION and nothing else.`:`Question:\n${question}`}${pictures.length>1?`\n\nThe ${pictures.length} screenshots are consecutive parts of the same page, in order; read them together.`:''}\n\nReply in English only, even if the text above is in another language.`},...pictures.map(url=>({type:'input_image' as const,image_url:url,detail:'auto' as const}))]}],stream:true,max_output_tokens:walk?8000:2500,store:false},{signal:abort.signal});
       let completed=false;
       for await(const event of stream){if(event.type==='response.output_text.delta'){if(!walk)send('token',{text:event.delta});else for(const found of scanner.push(event.delta)){const step=toWalkStep(found);if(!step)throw new HttpError(502,'The AI returned a malformed step. Completed steps are kept; press Retry to continue.');send('step',step);}}else if(event.type==='response.completed'){completed=true;const u=event.response.usage;if(u)send('usage',usage(model,u.input_tokens,u.input_tokens_details?.cached_tokens,u.output_tokens,u.input_tokens_details?.cache_write_tokens));}
         // A length cut-off keeps what was written; anything else is reported with OpenAI's own reason.
-        else if(event.type==='response.incomplete'){const why=event.response.incomplete_details?.reason;if(why!=='max_output_tokens')throw new HttpError(502,`The AI stopped early (${why||'no reason given'})`);if(walk)throw new HttpError(502,'The walkthrough hit the length limit. Completed steps are kept; press Retry to continue.');send('token',{text:'\n\n_(Answer cut off at the length limit. Ask a follow-up to continue.)_'});completed=true;}
-        else if(event.type==='response.failed')throw new HttpError(502,`The AI request failed: ${event.response.error?.message||'no reason given'}`);
-        else if(event.type==='error')throw new HttpError(502,`The AI request failed: ${event.message||'no reason given'}`);}
+        else if(event.type==='response.incomplete'){const why=event.response.incomplete_details?.reason;if(why!=='max_output_tokens')throw new HttpError(502,`The AI stopped early (${why==='content_filter'?'content_filter':'no reason given'})`);if(walk)throw new HttpError(502,'The walkthrough hit the length limit. Completed steps are kept; press Retry to continue.');send('token',{text:'\n\n_(Answer cut off at the length limit. Ask a follow-up to continue.)_'});completed=true;}
+        else if(event.type==='response.failed')throw new HttpError(502,'The AI request failed. Please try again.');
+        else if(event.type==='error')throw new HttpError(502,'The AI request failed. Please try again.');}
       if(!completed)throw new HttpError(502,'The AI stream ended before the answer finished. Try again.');
     }
     if(abort.signal.aborted)send('error',{error:'Answer stopped; check session status'});else send('done',{});res.end();
-  }catch(caught){const e=providerError(caught);if(!(caught instanceof HttpError))console.error('Answer failed:',redact(caught instanceof Error?caught.message:String(caught)));if(res.headersSent){if(!res.destroyed)res.end(`event: error\ndata: ${JSON.stringify({error:e instanceof HttpError?e.message:'Answer interrupted or unavailable'})}\n\n`);}else next(e);}
+  }catch(caught){const e=providerError(caught);if(!(caught instanceof HttpError))console.error('Answer provider request failed');if(res.headersSent){if(!res.destroyed)res.end(`event: error\ndata: ${JSON.stringify({error:e instanceof HttpError?e.message:'Answer interrupted or unavailable'})}\n\n`);}else next(e);}
   finally{if(check)clearInterval(check);if(ownsAnswer)answering.delete(u.id);abort.abort();}
 });
 app.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>{const status=typeof err==='object'&&err!==null&&'status' in err?err.status:undefined;const error=err instanceof HttpError?err:err instanceof multer.MulterError?new HttpError(400,'File exceeds upload limits'):status===413?new HttpError(413,'Request exceeds size limit'):status===400?new HttpError(400,'Invalid JSON'):new HttpError(500,'Request failed');if(!res.headersSent)res.status(error.status).json({error:error.message});});

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { defaultShortcuts, isNewerVersion, parseHandoff, trustedService, validateShortcuts } from '../electron/security';
+import { defaultShortcuts, isNewerVersion, parseHandoff, trustedService, validPopupState, validateShortcuts } from '../electron/security';
 import { acceleratorFrom, callContext, formatTime, heardSince, isEnglish, isFiller, isNewProblem, parseMarkdown, prettyShortcut, readEvents, recentSpeech, savedCall, updateTranscript, type Transcript } from '../src/api';
 import { encodePCM16 } from '../public/pcm-worklet.js';
 import { buildCode, resumeContext, stepsMatchFinal, type WalkStep } from '../src/steps';
@@ -225,4 +225,23 @@ test('a saved call returns within 24 hours of its last line, and never when stal
   assert.deepEqual(savedCall(saved, last + 23 * 3600000), call);
   assert.equal(savedCall(saved, last + 25 * 3600000), null);
   for (const bad of [null, '', '{', '{}', '{"transcript":[],"answers":[]}', '{"transcript":[{"id":1}],"answers":[]}', '{"transcript":[null],"answers":[]}']) assert.equal(savedCall(bad, 0), null);
+});
+
+test('recovery rejects invalid records and remembers an ended call', () => {
+  const transcript = [{ id: 'a', text: 'private', at: 100, final: true }];
+  const call = { transcript, answers: [], ended: true };
+  assert.deepEqual(savedCall(JSON.stringify(call), 101), call);
+  for (const bad of [{ ended: 'no' }, { transcript: [{ ...transcript[0], final: false }] }, { screenshots: ['private'] }])
+    assert.equal(savedCall(JSON.stringify({ ...call, ...bad }), 101), null);
+});
+test('shortcut settings reject unknown fields, repeated modifiers and edit shortcuts', () => {
+  for (const bad of [{ extra: 'private' }, { capture: 'Control+Control+K' }, { capture: 'CommandOrControl+V' }, { capture: 'Control+C' }, []])
+    assert.throws(() => validateShortcuts(bad));
+});
+
+test('popup display data excludes secrets and metadata, including nested fields', () => {
+  const state = { status: 'ready', answer: 'answer', question: '', error: '', heard: '', shots: 0, mic: false, voice: 0, history: [{ question: 'q', text: 'a' }], walk: null };
+  assert.ok(validPopupState(state));
+  for (const bad of [{ apiKey: 'private' }, { shots: -1 }, { voice: 6 }, { answer: 'a'.repeat(200001) }, { walk: {} }, { history: [{ ...state.history[0], path: 'private' }] }])
+    assert.equal(validPopupState({ ...state, ...bad }), false);
 });

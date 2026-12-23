@@ -19,6 +19,7 @@ export async function startMockOpenAI() {
     state.answers++;
     const refuse = (status, message, code) => res.writeHead(status, { 'content-type': 'application/json', 'x-should-retry': 'false' }).end(JSON.stringify({ error: { message, type: 'invalid_request_error', code } }));
     if (String(req.headers.authorization).includes('invalid')) return refuse(401, 'Incorrect API key provided: sk-test-****0000.', 'invalid_api_key');
+    if (marker === 'private') return refuse(400, 'private-response-canary', 'bad_request');
     if (marker === '429') return refuse(429, 'Rate limit reached for requests', 'rate_limit_exceeded');
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     state.open++;

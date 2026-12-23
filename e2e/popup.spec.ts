@@ -64,9 +64,12 @@ test('keeps earlier answers above the current one and copies the current answer'
   await show(page, { question: 'Second?', answer: 'Second answer', history: [{ question: 'First?', text: 'First answer' }] });
   const texts = await page.locator('.popup-answer').allTextContents();
   expect(texts).toEqual(['First answer', 'Second answer']);
-  await page.getByRole('button', { name: 'Copy' }).click();
+  const copy = page.getByRole('button', { name: 'Copy' });
+  await copy.evaluate(button => button.click());
+  expect(await calls(page, 'copy')).toHaveLength(0);
+  await copy.click();
   await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Second answer');
+  expect(await calls(page, 'copy')).toEqual([{ name: 'copy', args: ['Second answer'] }]);
 });
 
 test('a step explanation appears once, and only under its own step (REN-3)', async ({ page }) => {
@@ -131,4 +134,13 @@ test('Clear sits beside Copy and clears the whole conversation; nothing to clear
   expect(await calls(page, 'popupClear')).toHaveLength(1);
   await show(page, { status: 'listening', heard: 'Still talking' });
   await expect(page.getByRole('button', { name: 'Clear' })).toBeVisible();
+});
+
+test('losing focus releases the follow-up field without sending the draft', async ({ page }) => {
+  const field = page.getByLabel('Follow-up question');
+  await field.fill('local draft');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await expect(field).not.toBeFocused();
+  await expect(field).toHaveValue('local draft');
+  expect(await calls(page, 'popupAsk')).toHaveLength(0);
 });

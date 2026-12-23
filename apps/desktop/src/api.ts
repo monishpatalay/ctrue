@@ -45,7 +45,7 @@ const MAX_LINES = 6000;
 // About three hours of speech and answers; the API accepts a little more.
 export const MAX_CONTEXT = 300000;
 export type Answer = { question: string; text: string; at: number };
-export type Call = { transcript: Transcript[]; answers: Answer[] };
+export type Call = { transcript: Transcript[]; answers: Answer[]; ended?: boolean };
 // The whole call as one timeline for the AI. Lines are only ever added at the end, so OpenAI can reuse (and discount)
 // the part it has already read; the current time therefore goes last. Past the limit, the opening and the newest part
 // stay and the middle goes, since people refer back to how a call began.
@@ -62,11 +62,21 @@ export function callContext({ transcript, answers }: Call, now = Date.now(), max
 const KEEP_CALL_MS = 24 * 60 * 60 * 1000;
 export function savedCall(value: string | null, now = Date.now()): Call | null {
   try {
-    const { transcript, answers } = JSON.parse(value || 'null') as Call;
-    const timed = (item: { at: number; text: string }) => Number.isFinite(item.at) && typeof item.text === 'string';
-    if (![...transcript, ...answers].every(timed) || !transcript.every(t => typeof t.id === 'string') || !answers.every(a => typeof a.question === 'string')) return null;
-    const last = Math.max(...[...transcript, ...answers].map(item => item.at));
-    return now - last <= KEEP_CALL_MS && Number.isFinite(last) ? { transcript, answers } : null;
+    const call = JSON.parse(value || 'null') as Call;
+    const { transcript, answers, ended } = call;
+    if (!Array.isArray(transcript) || !Array.isArray(answers) || transcript.length > MAX_LINES ||
+        Object.keys(call).some(k => !['transcript', 'answers', 'ended'].includes(k)) ||
+        (ended !== undefined && typeof ended !== 'boolean')) return null;
+    let last = -Infinity;
+    for (const t of transcript) {
+      if (typeof t.id !== 'string' || t.final !== true || typeof t.text !== 'string' || !Number.isFinite(t.at) || Object.keys(t).length !== 4) return null;
+      last = Math.max(last, t.at);
+    }
+    for (const a of answers) {
+      if (typeof a.question !== 'string' || typeof a.text !== 'string' || !Number.isFinite(a.at) || Object.keys(a).length !== 3) return null;
+      last = Math.max(last, a.at);
+    }
+    return last <= now && now - last <= KEEP_CALL_MS ? call : null;
   } catch { return null; }
 }
 // During a walkthrough, decides whether a spoken question is a new problem or a follow-up about the current one.

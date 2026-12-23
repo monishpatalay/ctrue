@@ -1,3 +1,4 @@
+import { copyText } from './Button';
 import { useEffect, useRef, useState } from 'react';
 import { prettyShortcut } from './api';
 import { Markdown } from './Markdown';
@@ -28,10 +29,14 @@ function resizeFromEdge(event: React.PointerEvent<HTMLElement>) {
   el.addEventListener('pointerup', () => el.removeEventListener('pointermove', move), { once: true });
 }
 
+function releaseInput() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
+
 export function Popup() {
   const [state, setState] = useState(initial);
   const [followUp, setFollowUp] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copyLabel, setCopyLabel] = useState('Copy');
   const [hint, setHint] = useState('');
   const [micKept, setMicKept] = useState(false);
   const body = useRef<HTMLDivElement>(null), current = useRef<HTMLElement>(null);
@@ -39,7 +44,9 @@ export function Popup() {
     let mac = true;
     void window.ctrue?.config().then(({ shortcuts, platform }) => { mac = platform !== 'win32' && platform !== 'linux'; setHint(hintFor(shortcuts, mac)); }).catch(() => {});
     return window.ctrue?.onEvent(event => {
-      if (event.action === 'popup-state') { setState({ ...initial, ...(event.payload as Partial<PopupState>) }); setCopied(false); }
+      if (event.action === 'popup-state') { setState({ ...initial, ...(event.payload as Partial<PopupState>) }); }
+      else if (event.action === 'release-input') releaseInput();
+      else if (event.action === 'clear-draft') setFollowUp('');
       else if (event.action === 'shortcuts') setHint(hintFor(event.payload as Record<string, string>, mac));
     });
   }, []);
@@ -49,10 +56,16 @@ export function Popup() {
   useEffect(() => { body.current?.scrollTo({ top: 0 }); }, [state.walk?.index]);
   useEffect(() => { if (!state.mic) setMicKept(false); }, [state.mic]);
   const walk = state.walk;
+  const copyable = walk ? walk.explanation : state.answer;
+  useEffect(() => setCopyLabel('Copy'), [copyable]);
+  useEffect(() => {
+    window.addEventListener('blur', releaseInput);
+    return () => window.removeEventListener('blur', releaseInput);
+  }, []);
   function ask(event: React.FormEvent) {
     event.preventDefault();
     const text = followUp.trim();
-    if (!text) return;
+    if (!text || !document.hasFocus() || state.status === 'thinking') return;
     setFollowUp(''); void window.ctrue?.popupAsk(text);
   }
   return <section className="popup" aria-label="Ctrue answer" onPointerDown={resizeFromEdge}>
@@ -62,8 +75,8 @@ export function Popup() {
       {state.voice > 0 ? <span className="popup-status hearing">● Hearing them<span className="popup-bars" aria-hidden="true">{[0.6, 1, 0.75, 0.9, 0.5].map((shape, i) => <span key={i} style={{ transform: `scaleY(${Math.max(0.15, shape * state.voice / 5)})` }} />)}</span></span>
         : <span className={`popup-status ${state.status}`}>{state.status === 'listening' ? `● Listening to ${state.mic ? 'you both' : 'them'}` : labels[state.status]}</span>}
       <span className="popup-hint">{hint}</span>
-      {state.answer && <button type="button" onClick={() => void navigator.clipboard.writeText(state.answer).then(() => setCopied(true)).catch(() => {})}>{copied ? 'Copied' : 'Copy'}</button>}
-      {(state.answer || state.question || state.heard || state.shots > 0 || state.history.length > 0 || state.walk) && <button type="button" title="Clear this call's answers, transcript and screenshots" onClick={() => void window.ctrue?.popupClear()}>Clear</button>}
+      {copyable && <button type="button" onClick={event => void copyText(event, copyable).then(() => setCopyLabel('Copied'), () => setCopyLabel('Retry copy'))}>{copyLabel}</button>}
+      {(state.answer || state.question || state.heard || state.shots > 0 || state.history.length > 0 || state.walk) && <button type="button" title="Clear this call's answers, transcript and screenshots" onClick={() => { setFollowUp(''); void window.ctrue?.popupClear(); }}>Clear</button>}
       <button type="button" aria-label="Hide pop-up" onClick={() => void window.ctrue?.popupHide()}>×</button>
     </header>
     <div className="popup-body" ref={body} aria-live="polite">

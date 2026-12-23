@@ -25,6 +25,8 @@ export async function installCtrue(page: Page, options: StubOptions = {}) {
     // Electron prefixes main-process errors this way; the renderer strips it.
     const fail = (channel: string, message: string) => new Error(`Error invoking remote method 'ctrue:${channel}': Error: ${message}`);
     const record = (name: string) => async (...args: unknown[]) => { calls.push({ name, args }); };
+    // Never touch the real clipboard, even on a developer's desktop.
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: record('copy') } });
     // A fake screen: a canvas video track plus a quiet oscillator as "system audio", for getDisplayMedia.
     navigator.mediaDevices.getDisplayMedia = async () => {
       const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 });

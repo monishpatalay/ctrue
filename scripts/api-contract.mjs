@@ -83,7 +83,10 @@ export async function contract({ databaseUrl, authBase, token, origin, privateKe
   it('a stop for any other reason, a failed response and a truncated stream are errors', async () => {
     const who = await user();
     assert.match((await ask(who, '[mock:filtered]')).text, /event: error[\s\S]*stopped early \(content_filter\)/);
-    assert.match((await ask(who, '[mock:failed]')).text, /event: error[\s\S]*upstream exploded/);
+    assert.match((await ask(who, '[mock:failed]')).text, /event: error[\s\S]*AI request failed/);
+    const failure = await ask(who, '[mock:private] question-canary', { context: 'transcript-canary' });
+    assert.match(failure.text, /event: error/);
+    assert.doesNotMatch(failure.text + api.logs(), /private-response-canary|upstream exploded|question-canary|transcript-canary/);
     assert.match((await ask(who, '[mock:truncated]')).text, /event: error[\s\S]*ended before the answer finished/);
   });
   it('a walkthrough streams validated steps, and a malformed step stops it keeping the earlier ones', async () => {

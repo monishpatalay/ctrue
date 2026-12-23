@@ -18,7 +18,7 @@ export default defineConfig({
   use: { trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
     { name: 'web', testMatch: /web\.spec\.ts/, use: { baseURL: WEB, browserName: 'chromium' } },
-    { name: 'desktop', testMatch: /(desktop|popup)\.spec\.ts/, use: { baseURL: RENDERER, browserName: 'chromium', permissions: ['clipboard-read', 'clipboard-write'] } },
+    { name: 'desktop', testMatch: /(desktop|popup)\.spec\.ts/, use: { baseURL: RENDERER, browserName: 'chromium' } },
     { name: 'electron', testMatch: /electron\.spec\.ts/ },
   ],
   webServer: [

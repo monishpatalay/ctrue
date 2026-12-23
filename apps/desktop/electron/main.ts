@@ -3,7 +3,8 @@ import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { keepArrowPointer } from './cursor';
-import { defaultShortcuts, isNewerVersion, parseHandoff, trustedService, validateShortcuts, type Action } from './security';
+import { savedCall } from '../src/api';
+import { validPopupState, defaultShortcuts, isNewerVersion, parseHandoff, trustedService, validateShortcuts, type Action } from './security';
 
 const api = trustedService(process.env.CTRUE_API_URL || 'http://localhost:4318');
 const website = trustedService(process.env.CTRUE_WEBSITE_URL || 'http://localhost:3000');
@@ -13,7 +14,7 @@ let popup: BrowserWindow;
 let tray: Tray;
 let selectedSource = '';
 let quitting = false;
-let captureGrant = false;
+let captureUntil = 0;
 let shortcuts = { ...defaultShortcuts };
 let tokenPair: { accessToken: string; refreshToken: string } | null = null;
 let credentialVersion = 0;
@@ -44,10 +45,37 @@ const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
 const openaiKeyPath = () => path.join(app.getPath('userData'), 'openai-key.enc');
 const callPath = () => path.join(app.getPath('userData'), 'call.enc');
 let callWrites: Promise<unknown> = Promise.resolve();
+const secureStorage = () => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
+async function removeFile(file: string) {
+  try { await unlink(file); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('Could not delete local data.');
+  }
+}
+async function readSecret(file: string) {
+  try {
+    const data = await readFile(file);
+    if (!secureStorage()) throw new Error();
+    return safeStorage.decryptString(data);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('Could not unlock encrypted data. Check OS secure storage.');
+  }
+}
+async function writeSecret(file: string, value: string) {
+  if (!secureStorage()) throw new Error('OS secure storage is unavailable. Data was not saved.');
+  const temp = file + '.tmp';
+  try {
+    await writeFile(temp, safeStorage.encryptString(value), { mode: 0o600, flag: 'wx' });
+    await rename(temp, file);
+  } catch {
+    await removeFile(temp);
+    throw new Error('Could not save encrypted data.');
+  }
+}
 function emit(action: string, payload?: unknown) { window?.webContents.send('ctrue:event', { action, payload }); }
 function restore() { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
 // The pop-up appears where it was last dragged to, or the first time (or if that display is gone) at the top right of
-// the display under the pointer. It never takes focus, so typing continues underneath.
+// the display under the pointer. Showing it does not transfer focus. A click can focus the follow-up field.
 let popupPosition: { x: number; y: number } | null = null;
 function showPopup() {
   if (popup.isVisible()) return;
@@ -66,14 +94,21 @@ function showPopup() {
 // development). Navigation away is blocked, so that frame can only hold Ctrue's page. Comparing file paths instead
 // broke on Windows, where the same folder can be spelled differently (short names, drive-letter case).
 // The pop-up shows AI output, so it gets only the channels it needs: never the OpenAI key, sign-in tokens or quit.
-const POPUP_CHANNELS = new Set(['ctrue:config', 'ctrue:popup-ask', 'ctrue:popup-hide', 'ctrue:popup-clear', 'ctrue:popup-mic-off', 'ctrue:popup-step', 'ctrue:popup-resize']);
+const POPUP_CHANNELS = new Set(['ctrue:popup-ask', 'ctrue:popup-hide', 'ctrue:popup-clear', 'ctrue:popup-mic-off', 'ctrue:popup-step', 'ctrue:popup-resize']);
 function assertSender(event: Electron.IpcMainInvokeEvent, channel: string) {
   const frame = event.senderFrame, url = frame?.url;
   const own = [window, popup].some(target => target && event.sender === target.webContents && frame?.routingId === target.webContents.mainFrame.routingId && frame.processId === target.webContents.mainFrame.processId);
   if (!own || !url || (rendererURL ? new URL(url).origin !== new URL(rendererURL).origin : new URL(url).protocol !== 'file:')) throw new Error('Untrusted application frame.');
-  if (popup && event.sender === popup.webContents && !POPUP_CHANNELS.has(channel)) throw new Error('Untrusted application frame.');
+  if (channel !== 'ctrue:config' && (event.sender === popup.webContents) !== POPUP_CHANNELS.has(channel)) throw new Error('Untrusted application frame.');
 }
-function ipc(channel: string, handler: (...args: unknown[]) => unknown) { ipcMain.handle(channel, (event, ...args) => { assertSender(event, channel); return handler(...args); }); }
+function ipc(channel: string, handler: (...args: unknown[]) => unknown) {
+  ipcMain.handle(channel, (event, ...args) => {
+    assertSender(event, channel);
+    if (args.length !== handler.length) throw new Error('Invalid argument count.');
+    if (channel === 'ctrue:config' && event.sender === popup.webContents) return { shortcuts, platform: process.platform };
+    return handler(...args);
+  });
+}
 function writeCredentials<T>(operation: () => Promise<T>): Promise<T> {
   const result = credentialWrites.catch(() => {}).then(operation);
   credentialWrites = result;
@@ -82,10 +117,9 @@ function writeCredentials<T>(operation: () => Promise<T>): Promise<T> {
 async function storeTokens(value: unknown, version: number) {
   const pair = value as typeof tokenPair;
   if (!pair || typeof pair.accessToken !== 'string' || typeof pair.refreshToken !== 'string' || pair.accessToken.length > 16384 || pair.refreshToken.length > 16384) throw new Error('Invalid credentials.');
-  if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('OS secure storage is unavailable. Sign-in credentials were not saved.');
   await writeCredentials(async () => {
     if (version !== credentialVersion) throw new Error('Sign-in changed while credentials were being refreshed.');
-    await writeFile(tokensPath(), safeStorage.encryptString(JSON.stringify(pair)), { mode: 0o600 });
+    await writeSecret(tokensPath(), JSON.stringify({ accessToken: pair.accessToken, refreshToken: pair.refreshToken }));
     if (version !== credentialVersion) throw new Error('Sign-in changed while credentials were being saved.');
     tokenPair = pair;
   });
@@ -93,7 +127,7 @@ async function storeTokens(value: unknown, version: number) {
 // Forgets this desktop's credential locally; a request still in flight with the old one is then ignored.
 async function forgetCredentials() {
   credentialVersion++; tokenPair = null;
-  await writeCredentials(async () => { try { await unlink(tokensPath()); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } });
+  await writeCredentials(() => removeFile(tokensPath()));
 }
 const accountEmail = (accessToken: string) => fetch(`${api}/account`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(15000) })
   .then(response => response.ok ? response.json() : {}, () => ({})).then((account: { email?: unknown }) => typeof account.email === 'string' ? account.email : '');
@@ -102,20 +136,22 @@ async function handleLink(value: string) {
     const code = parseHandoff(value);
     const response = await fetch(`${api}/auth/redeem`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }), signal: AbortSignal.timeout(15000) });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.error || 'Login link expired. Sign in again.');
+    if (!response.ok) throw new Error('Login link expired. Sign in again.');
     // A link opened while signed in may belong to someone else's account: name it and ask before replacing this one.
+    let switched = false;
     if (tokenPair && typeof body.accessToken === 'string') {
       const [current, next] = await Promise.all([accountEmail(tokenPair.accessToken), accountEmail(body.accessToken)]);
       if (!current || current !== next) {
         restore();
         const { response: choice } = await dialog.showMessageBox(window, { type: 'question', buttons: ['Switch account', `Keep ${current || 'the current account'}`], defaultId: 1, cancelId: 1, message: `Switch Ctrue to ${next || 'another account'}?`, detail: 'A sign-in link was opened while you are signed in. Switch only if you just signed in on the Ctrue website yourself.' });
         if (choice !== 0) { void fetch(`${api}/auth/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refreshToken: body.refreshToken }), signal: AbortSignal.timeout(5000) }).catch(() => {}); return; }
+        switched = true;
       }
     }
     // Counted only now, so a declined or failed link never discards a refresh that is still in flight.
     await storeTokens(body, ++credentialVersion);
-    restore(); emit('auth', { accessToken: tokenPair!.accessToken });
-  } catch (error) { restore(); emit('error', error instanceof Error ? error.message : 'Sign-in failed.'); }
+    restore(); emit('auth', { accessToken: tokenPair!.accessToken, switched });
+  } catch { restore(); emit('error', 'Sign-in failed. Check your connection and secure storage, then sign in again.'); }
 }
 async function performRefresh(version: number) {
   if (!tokenPair) return null;
@@ -125,7 +161,7 @@ async function performRefresh(version: number) {
   // renderer show Sign in. Anything else (offline, 5xx, rate limit) keeps it for a later retry.
   if (response.status === 401) { if (version === credentialVersion) await forgetCredentials(); return null; }
   const body = await response.json().catch(() => ({}));
-  if (!response.ok || !body.accessToken || !body.refreshToken) throw new Error(body.error || `Could not refresh your login (${response.status}). Check your connection and try again.`);
+  if (!response.ok || !body.accessToken || !body.refreshToken) throw new Error(`Could not refresh your login (${response.status}). Check your connection and try again.`);
   await storeTokens({ accessToken: body.accessToken, refreshToken: body.refreshToken }, version);
   return tokenPair!.accessToken;
 }
@@ -176,20 +212,29 @@ else {
   app.on('will-quit', () => globalShortcut.unregisterAll());
   app.on('activate', () => window && restore());
   void app.whenReady().then(async () => {
+    await session.defaultSession.clearCache().catch(() => console.warn('Could not clear Ctrue HTTP cache.'));
+    for (const file of [callPath(), tokensPath(), openaiKeyPath()]) await removeFile(file + '.tmp');
     if (app.isPackaged) app.setAsDefaultProtocolClient('ctrue');
     else if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient('ctrue', process.execPath, [path.resolve(process.argv[1])]);
-    const webPreferences = { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true };
+    const webPreferences = { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false };
     window = new BrowserWindow({ width: 1040, height: 760, minWidth: 680, minHeight: 560, ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 12 } } : { frame: false }), show: false, backgroundColor: '#101311', webPreferences: { ...webPreferences, backgroundThrottling: false } });
     // The main window is an ordinary solid window that does the work, so it keeps running when hidden or covered.
-    // The pop-up is a small see-through panel above everything, including full-screen calls. Both are excluded
-    // from screen capture by the OS unless that is switched off in Preferences.
+    // The pop-up is a small see-through panel above everything, including full-screen calls. Both request OS content
+    // protection by default. Capture software may still record either window.
     // A macOS panel floats over other apps without activating this one. skipTransformProcessType keeps Ctrue a
     // normal Dock app; the default would turn the whole app into a background app with no Dock icon.
-    popup = new BrowserWindow({ width: 460, height: 560, minWidth: 340, minHeight: 300, resizable: false, type: 'panel', frame: false, transparent: true, hasShadow: false, show: false, alwaysOnTop: true, skipTaskbar: true, fullscreenable: false, webPreferences });
+    popup = new BrowserWindow({ width: 460, height: 560, minWidth: 340, minHeight: 300, resizable: false, type: 'panel', frame: false, transparent: true, hasShadow: false, show: false, alwaysOnTop: true, skipTaskbar: true, fullscreenable: false, webPreferences: { ...webPreferences, additionalArguments: ['--ctrue-popup'] } });
+    popup.webContents.on('before-input-event', event => {
+      if (!popup.isVisible() || !popup.isFocused()) event.preventDefault();
+    });
     // 'screen-saver' sits above full-screen apps and meeting windows (Zoom, Teams), which cover the default 'floating' level.
     popup.setAlwaysOnTop(true, 'screen-saver');
     popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     for (const target of [window, popup]) target.setContentProtection(true);
+    // Native panel focus can change without a DOM blur, especially when hidden.
+    const releaseInput = () => popup.webContents.send('ctrue:event', { action: 'release-input' });
+    popup.on('blur', releaseInput);
+    popup.on('hide', releaseInput);
     popup.on('close', event => { if (!quitting) { event.preventDefault(); popup.hide(); } });
     popup.on('moved', () => { const [x, y] = popup.getPosition(); popupPosition = { x, y }; });
     keepArrowPointer(popup);
@@ -197,38 +242,45 @@ else {
     popup.webContents.on('will-navigate', event => event.preventDefault());
     window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    window.webContents.on('will-navigate', (event, url) => { if (!rendererURL || new URL(url).origin !== new URL(rendererURL).origin) event.preventDefault(); });
+    window.webContents.on('will-navigate', event => event.preventDefault());
     const connect = `${api} ${api.replace(/^http/, 'ws')}`;
-    session.defaultSession.webRequest.onHeadersReceived((details, callback) => callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [`default-src 'self'; script-src 'self'${rendererURL ? " 'unsafe-inline'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ${connect}${rendererURL ? ' ws://127.0.0.1:5173' : ''}; media-src 'self' blob:; worker-src 'self'; object-src 'none'; base-uri 'self'`] } }));
-    // Capture belongs to the main window only; both windows may write to the clipboard (their Copy buttons).
-    const allowed = (contents: Electron.WebContents | null, permission: string) => (contents === window.webContents && ['media', 'display-capture'].includes(permission)) || ((contents === window.webContents || contents === popup.webContents) && permission === 'clipboard-sanitized-write');
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [`default-src 'self'; script-src 'self'${rendererURL ? " 'unsafe-inline'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ${connect}${rendererURL ? ' ws://127.0.0.1:5173' : ''}; media-src 'self' blob:; worker-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'`] } }));
+    // Only the main window can capture. Never grant clipboard reads or camera access.
+    const allowed = (contents: Electron.WebContents | null, permission: string) => {
+      if (!contents || (contents !== window.webContents && contents !== popup.webContents)) return false;
+      if (permission === 'clipboard-sanitized-write') return BrowserWindow.fromWebContents(contents)?.isFocused() === true;
+      return contents === window.webContents && (permission === 'media' || permission === 'display-capture');
+    };
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-      const origin = details.requestingUrl || contents.getURL();
-      callback((rendererURL ? origin.startsWith(rendererURL) : origin.startsWith('file://')) && allowed(contents, permission));
+      const url = details.requestingUrl || contents.getURL();
+      const trusted = rendererURL ? new URL(url).origin === new URL(rendererURL).origin : url.startsWith('file://');
+      callback(trusted && details.isMainFrame && allowed(contents, permission) &&
+        (permission !== 'media' || ('mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')));
     });
-    session.defaultSession.setPermissionCheckHandler((contents, permission) => allowed(contents, permission));
+    session.defaultSession.setPermissionCheckHandler((contents, permission, _origin, details) =>
+      allowed(contents, permission) && (permission !== 'media' || details.mediaType !== 'video'));
     session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-      if (!captureGrant || request.frame !== window.webContents.mainFrame) { callback({}); return; }
-      captureGrant = false;
+      if (Date.now() >= captureUntil || request.frame !== window.webContents.mainFrame) { callback({}); return; }
+      captureUntil = 0;
+      const id = selectedSource; selectedSource = '';
       try {
-        const sources = await desktopCapturer.getSources(sourcesFor(selectedSource));
-        const source = sources.find(v => v.id === selectedSource);
+        const sources = await desktopCapturer.getSources(sourcesFor(id));
+        const source = sources.find(v => v.id === id);
         if (!source) { callback({}); return; }
         callback({ video: source, audio: 'loopback' });
       } catch { callback({}); }
     });
-    ipc('ctrue:config', () => ({ api, website, version: app.getVersion(), packaged: app.isPackaged, platform: process.platform, secureStorage: safeStorage.isEncryptionAvailable(), shortcuts, updateEnabled: autoUpdate }));
+    ipc('ctrue:config', () => ({ api, website, version: app.getVersion(), packaged: app.isPackaged, platform: process.platform, secureStorage: secureStorage(), shortcuts, updateEnabled: autoUpdate }));
     ipc('ctrue:credentials', async () => {
       if (tokenPair) return tokenPair.accessToken;
-      try {
-        const version = credentialVersion;
-        const encrypted = await readFile(tokensPath());
-        if (!safeStorage.isEncryptionAvailable()) throw new Error('OS secure storage is unavailable.');
-        const value = JSON.parse(safeStorage.decryptString(encrypted));
-        if (typeof value.accessToken !== 'string' || typeof value.refreshToken !== 'string') throw new Error('Invalid stored credentials.');
-        if (version !== credentialVersion) throw new Error('Sign-in changed while loading stored credentials.');
-        tokenPair = value; return tokenPair!.accessToken;
-      } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+      const version = credentialVersion;
+      const stored = await readSecret(tokensPath());
+      if (stored === null) return null;
+      let value;
+      try { value = JSON.parse(stored); } catch { throw new Error('Invalid stored credentials.'); }
+      if (!value || typeof value.accessToken !== 'string' || typeof value.refreshToken !== 'string') throw new Error('Invalid stored credentials.');
+      if (version !== credentialVersion) throw new Error('Sign-in changed while loading stored credentials.');
+      tokenPair = value; return tokenPair!.accessToken;
     });
     ipc('ctrue:refresh', refresh);
     ipc('ctrue:signout', async () => {
@@ -246,15 +298,14 @@ else {
       return { id: source.id, name: source.name };
     });
     ipc('ctrue:select-source', async id => {
-      if (typeof id !== 'string' || id.length > 256) throw new Error('Invalid capture source.');
+      if (typeof id !== 'string' || !id.startsWith('screen:') || id.length > 256) throw new Error('Invalid capture source.');
       const sources = await captureSources(sourcesFor(id));
       if (!sources.some(v => v.id === id)) throw new Error('Capture source is no longer available.');
-      selectedSource = id; captureGrant = true;
-      setTimeout(() => { captureGrant = false; }, 10000);
+      selectedSource = id; captureUntil = Date.now() + 10000;
     });
     ipc('ctrue:protect', enabled => { if (typeof enabled !== 'boolean') throw new Error('Invalid capture protection value.'); for (const target of [window, popup]) target.setContentProtection(enabled); });
     // Main window -> pop-up: what to display. Pop-up -> main window: a follow-up question to answer.
-    ipc('ctrue:popup-state', value => { if (!value || typeof value !== 'object' || JSON.stringify(value).length > 200000) throw new Error('Invalid pop-up state.'); popup.webContents.send('ctrue:event', { action: 'popup-state', payload: value }); });
+    ipc('ctrue:popup-state', value => { if (!validPopupState(value)) throw new Error('Invalid pop-up state.'); popup.webContents.send('ctrue:event', { action: 'popup-state', payload: value }); });
     ipc('ctrue:popup-ask', text => { if (typeof text !== 'string' || !text.trim() || text.length > 12000) throw new Error('Invalid follow-up question.'); emit('follow-up', text); });
     ipc('ctrue:popup-hide', () => popup.hide());
     ipc('ctrue:popup-clear', () => emit('clear-context'));
@@ -263,7 +314,7 @@ else {
     // itself from its edges through this.
     ipc('ctrue:popup-resize', bounds => {
       const { x, y, width, height } = (bounds ?? {}) as Record<string, unknown>;
-      if (![x, y, width, height].every(Number.isFinite)) throw new Error('Invalid pop-up size.');
+      if (![x, y, width, height].every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 65536) || Number(width) <= 0 || Number(height) <= 0) throw new Error('Invalid pop-up size.');
       popup.setBounds({ x: Math.round(x as number), y: Math.round(y as number), width: Math.max(340, Math.round(width as number)), height: Math.max(300, Math.round(height as number)) });
     });
     ipc('ctrue:popup-step', delta => { if (delta !== 1 && delta !== -1) throw new Error('Invalid step move.'); emit(delta === 1 ? 'next' : 'previous'); });
@@ -276,23 +327,22 @@ else {
     // While a new shortcut is being recorded the global ones are released, or the key press would trigger them instead.
     ipc('ctrue:recording', on => { if (typeof on !== 'boolean') throw new Error('Invalid recording state.'); if (on) globalShortcut.unregisterAll(); else registerShortcuts(shortcuts); });
     // The user's own OpenAI key, encrypted by the OS. It leaves this Mac only inside requests to the Ctrue API.
-    ipc('ctrue:openai-key', async () => { try { return safeStorage.decryptString(await readFile(openaiKeyPath())); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } });
-    ipc('ctrue:set-openai-key', async value => {
-      if (value === null) { try { await unlink(openaiKeyPath()); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } return; }
-      if (typeof value !== 'string' || !/^sk-[A-Za-z0-9_-]{20,300}$/.test(value.trim())) throw new Error('That does not look like an OpenAI API key (it should start with sk-).');
-      if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('OS secure storage is unavailable, so the key cannot be saved.');
-      await writeFile(openaiKeyPath(), safeStorage.encryptString(value.trim()), { mode: 0o600 });
+    ipc('ctrue:openai-key', () => readSecret(openaiKeyPath()));
+    let keyWrites: Promise<unknown> = Promise.resolve();
+    ipc('ctrue:set-openai-key', value => {
+      if (value !== null && (typeof value !== 'string' || !/^sk-[A-Za-z0-9_-]{20,300}$/.test(value.trim()))) throw new Error('That does not look like an OpenAI API key (it should start with sk-).');
+      keyWrites = keyWrites.catch(() => {}).then(() => value === null ? removeFile(openaiKeyPath()) : writeSecret(openaiKeyPath(), value.trim()));
+      return keyWrites;
     });
     // The current call's transcript and answers, encrypted by the OS, so a crash or restart does not lose them. Writes run
     // one at a time and replace the file whole, so a clear is never undone and a crash mid-write keeps the last copy.
-    ipc('ctrue:call', async () => { try { return safeStorage.decryptString(await readFile(callPath())); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } });
+    ipc('ctrue:call', () => readSecret(callPath()));
     ipc('ctrue:save-call', value => {
-      if (value !== null && (typeof value !== 'string' || value.length > 8_000_000)) throw new Error('Invalid call.');
+      if (value === null) popup.webContents.send('ctrue:event', { action: 'clear-draft' });
+      if (value !== null && (typeof value !== 'string' || value.length > 8_000_000 || !savedCall(value))) throw new Error('Invalid call.');
       const write = async () => {
-        if (value === null) { try { await unlink(callPath()); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } return; }
-        if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('OS secure storage is unavailable, so this call is kept only until Ctrue closes.');
-        await writeFile(`${callPath()}.tmp`, safeStorage.encryptString(value), { mode: 0o600 });
-        await rename(`${callPath()}.tmp`, callPath());
+        if (value !== null) return writeSecret(callPath(), value);
+        await Promise.all([removeFile(callPath()), removeFile(callPath() + '.tmp')]);
       };
       const result = callWrites.catch(() => {}).then(write);
       callWrites = result;
@@ -302,9 +352,9 @@ else {
     const privacyPane = (pane: 'screen' | 'microphone') => shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane === 'screen' ? 'Privacy_ScreenCapture' : 'Privacy_Microphone'}`);
     ipc('ctrue:permissions', () => process.platform === 'darwin' ? { screen: systemPreferences.getMediaAccessStatus('screen'), microphone: systemPreferences.getMediaAccessStatus('microphone') } : { screen: 'granted', microphone: 'granted' });
     ipc('ctrue:request-permission', async kind => {
+      if (kind !== 'screen' && kind !== 'microphone') throw new Error('Unknown permission.');
       if (process.platform !== 'darwin') return;
       if (kind === 'microphone') { if (!(await systemPreferences.askForMediaAccess('microphone'))) await privacyPane('microphone'); return; }
-      if (kind !== 'screen') throw new Error('Unknown permission.');
       // Asking for sources once adds Ctrue to the Screen Recording list (and shows macOS's own prompt the first time).
       await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).catch(() => {});
       await privacyPane('screen');
@@ -320,7 +370,7 @@ else {
     ipc('ctrue:check-update', checkForUpdates);
     // Windows only close when quitting is set, so it must be set before the updater quits the app.
     ipc('ctrue:install-update', () => { if (!autoUpdate) throw new Error('This build cannot install updates itself.'); quitting = true; autoUpdater.quitAndInstall(); });
-    try { shortcuts = validateShortcuts(JSON.parse(await readFile(settingsPath(), 'utf8')).shortcuts); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Saved shortcuts could not be loaded:', error); }
+    try { shortcuts = validateShortcuts(JSON.parse(await readFile(settingsPath(), 'utf8')).shortcuts); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Saved shortcuts could not be loaded.'); }
     const failures = registerShortcuts(shortcuts);
     // No View menu: Cmd+R would reload the window and wipe the conversation mid-call, and developer tools stay out of the
     // shipped app. The Edit menu keeps copy, paste and select-all working in text fields on macOS.
@@ -333,14 +383,15 @@ else {
     if (failures.length) emit('error', `Shortcut registration failed: ${failures.join(', ')}`);
     if (pendingLink) { await handleLink(pendingLink); pendingLink = null; }
     if (autoUpdate) {
+      autoUpdater.logger = null;
       autoUpdater.setFeedURL({ provider: 'generic', url: updateFeed! });
       autoUpdater.disableDifferentialDownload = true;
       // If installing in place fails, fall back to the download link so users are never stuck.
-      autoUpdater.on('error', error => { console.warn('Update failed:', error.message); emit('update-fallback'); });
+      autoUpdater.on('error', () => { console.warn('Update failed.'); emit('update-fallback'); });
       autoUpdater.on('update-available', info => emit('update-available', info.version));
       autoUpdater.on('update-downloaded', info => emit('update-ready', info.version));
     }
-    const background = () => void checkForUpdates().catch(error => console.warn('Update check failed:', error.message));
+    const background = () => void checkForUpdates().catch(() => console.warn('Update check failed.'));
     if (app.isPackaged) { background(); setInterval(background, 6 * 60 * 60 * 1000); }
-  }).catch(error => { console.error(error); app.quit(); });
+  }).catch(() => { console.error('Ctrue startup failed. Check local storage and permissions.'); app.quit(); });
 }

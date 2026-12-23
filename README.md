@@ -37,9 +37,22 @@ On Windows, ⌘ is Ctrl and ⌥ is Alt. Change any shortcut in **Preferences** b
 
 ## Privacy
 
-- Your OpenAI key never leaves your Mac except inside requests, and the server never stores it.
-- Audio and screenshots go to OpenAI only while you capture or ask. Transcripts and answers live in the app's memory and are not saved on the server.
-- Resume facts you choose to save are stored with your account so behavioral answers can use them. You can delete them at any time.
+### Protected / Not Protected
+
+| Area | Protected | Not protected |
+| --- | --- | --- |
+| Popup and input | Opening the always-on-top panel requests no focus. It rejects keyboard events while hidden or unfocused. Blur releases the follow-up field. | Typing still goes to whichever app has focus. Click the field before typing. Configured global actions remain active outside Ctrue. The OS can reject a shortcut or route it to another app. |
+| Clipboard | Copy buttons require a trusted click or keyboard activation in a focused document. Ctrue does not read or restore the clipboard. Markdown renders as text. | Explicit copies replace clipboard contents. Other apps, clipboard history and sync may retain them. Normal system copy and paste still work. |
+| Local recovery | Electron safeStorage encrypts the current call’s finalized transcript and answers, desktop credentials and saved API key. Writes replace files with encrypted temporary copies. | Anyone with access to an unlocked session may see content. Preferences, shortcut mappings and usage totals are ordinary local settings. Encryption does not protect in-memory content, backups or OS crash dumps. |
+| Capture | Both windows request OS content protection by default. You can change it in Preferences. Audio and screenshots are excluded from the saved call. | Capture software may record either window. Results depend on the OS, capture method and sharing app. Text derived from screenshots can appear in saved answers. |
+| IPC and permissions | The popup has a restricted bridge. Only the main window can request display capture and microphone access. | The main renderer still needs access to the current call and API key. Separate Ctrue logins sharing an OS profile do not have separate OS vaults. |
+| Network and logs | The API requests no caching and uses fixed diagnostic messages for provider failures. Ctrue does not intentionally save the key, audio, screenshots or conversation on its servers. | The Ctrue API processes your key and requests in transit. OpenAI processes audio, attached images, questions and relevant context. Provider retention rules apply. Reviewed profile facts and session metadata are saved with your account. |
+
+**Clearing a call.** Ending a session keeps the encrypted copy. Starting another call after ending one, choosing Start fresh, clearing session context or signing out requests deletion. Ctrue checks for calls older than 24 hours when it opens. Local deletion does not erase existing backups. Remove your saved key when signing out on a shared computer.
+
+### Limitations
+
+Ctrue cannot guarantee invisibility from external monitoring, websites, OS telemetry, network logs or institutional device controls. It does not control what other applications record. The automated checks use local fixtures and a mock keychain. They do not certify real screen-sharing exclusion, hardware permissions, OS keychain behavior or shortcut routing on macOS Apple Silicon or Windows x64.
 
 ## Use it responsibly
 

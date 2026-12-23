@@ -82,16 +82,33 @@ test('opens the main window and a hidden pop-up; closing the pop-up only hides i
   expect(state).toEqual({ exists: true, visible: false });
 });
 
-test('Copy can write to the clipboard from both windows (ELEC-7)', async () => {
-  const saved = await app.evaluate(({ clipboard }) => clipboard.readText());
-  try {
-    for (const page of [main, await popup()]) {
-      const result = await page.evaluate(() => navigator.clipboard.writeText('ctrue copy check').then(() => 'ok', error => String(error)));
-      expect(result, page.url().endsWith('#popup') ? 'pop-up' : 'main window').toBe('ok');
-    }
-  } finally {
-    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
-  }
+test('an inactive popup ignores keyboard input and cannot read the clipboard', async () => {
+  const panel = await popup();
+  const field = panel.getByLabel('Follow-up question');
+  await app.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows();
+    const pop = windows.find(w => w.webContents.getURL().endsWith('#popup'))!;
+    windows.find(w => w !== pop)!.focus();
+    pop.showInactive();
+  });
+  const focused = () => app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('#popup'))!.isFocused());
+  await expect.poll(focused).toBe(false);
+  await app.evaluate(({ BrowserWindow }) => {
+    const pop = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('#popup'))!;
+    pop.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A' });
+    pop.webContents.sendInputEvent({ type: 'char', keyCode: 'a' });
+  });
+  await expect(field).toHaveValue('');
+  // The OS can deny a background panel's focus request. Drive its native blur handler directly.
+  await field.fill('draft');
+  await expect(field).toBeFocused();
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('#popup'))!.emit('blur');
+  });
+  await expect.poll(() => field.evaluate(el => document.activeElement === el)).toBe(false);
+  await expect(field).toHaveValue('draft');
+  expect(await panel.evaluate(() => navigator.permissions.query({ name: 'clipboard-read' as PermissionName }).then(p => p.state))).not.toBe('granted');
 });
 
 test('a sign-in link signs in, and a login the server has revoked returns to Sign in (REN-5)', async () => {
@@ -114,11 +131,11 @@ test('a refresh that fails for another reason keeps the login for a later retry'
 
 test('the renderer cannot navigate away, open windows or reach other hosts', async () => {
   const before = main.url();
-  await main.evaluate(() => { location.href = 'https://example.com/'; });
+  await main.evaluate(() => { location.href = 'http://127.0.0.1:54320/'; });
   await main.waitForTimeout(500);
   expect(main.url()).toBe(before);
-  expect(await main.evaluate(() => window.open('https://example.com/') === null)).toBe(true);
-  expect(await main.evaluate(() => fetch('https://example.com/').then(() => 'reached', () => 'blocked'))).toBe('blocked');
+  expect(await main.evaluate(() => window.open('http://127.0.0.1:54320/') === null)).toBe(true);
+  expect(await main.evaluate(() => fetch('http://127.0.0.1:54320/').then(() => 'reached', () => 'blocked'))).toBe('blocked');
   expect(await main.evaluate(() => typeof (window as unknown as { require?: unknown }).require)).toBe('undefined');
 });
 
@@ -185,14 +202,14 @@ test('Clear in the pop-up reaches the main window', async () => {
 
 test('the pop-up can use only its own functions: never the OpenAI key, sign-in tokens, sign-out or quit (ELEC-5)', async () => {
   const panel = await popup();
-  const refused = await panel.evaluate(async () => {
-    const ctrue = (window as unknown as { ctrue: Record<string, (...args: unknown[]) => Promise<unknown>> }).ctrue;
-    const results: Record<string, string> = {};
-    for (const [name, args] of [['openaiKey', []], ['call', []], ['saveCall', [null]], ['credentials', []], ['refresh', []], ['setOpenaiKey', [null]], ['signout', []], ['protect', [false]], ['quit', []], ['shortcuts', [{}]], ['selectSource', ['screen:1:0']], ['popupState', [{}]]] as const)
-      results[name] = await ctrue[name](...args).then(() => 'allowed', (error: Error) => /Untrusted/.test(error.message) ? 'refused' : `failed: ${error.message}`);
-    return results;
+  const exposed = await panel.evaluate(async () => {
+    const bridge = (window as unknown as { ctrue: { config(): Promise<object> } }).ctrue;
+    return { methods: Object.keys(bridge).sort(), config: Object.keys(await bridge.config()).sort() };
   });
-  expect(Object.values(refused).every(result => result === 'refused'), JSON.stringify(refused)).toBe(true);
+  expect(exposed).toEqual({
+    methods: ['config', 'onEvent', 'popupAsk', 'popupClear', 'popupHide', 'popupMicOff', 'popupResize', 'popupStep'],
+    config: ['platform', 'shortcuts']
+  });
   // Its own functions still work.
   await panel.evaluate(() => (window as unknown as { ctrue: { config(): Promise<unknown>; popupHide(): Promise<void> } }).ctrue.config());
 });
@@ -218,11 +235,33 @@ test('the OpenAI key is stored only encrypted: nothing on disk holds it in plain
 test('the current call is saved only encrypted, survives a restart, and Start fresh deletes it', async () => {
   const canary = `callcanary${Date.now()}`, file = join(profile, 'call.enc');
   await main.evaluate(text => (window as unknown as { ctrue: { saveCall(v: string): Promise<void> } }).ctrue.saveCall(JSON.stringify({ transcript: [{ id: 'a', text, final: true, at: Date.now() }], answers: [] })), canary);
+  expect(existsSync(file + '.tmp')).toBe(false);
   const bytes = readFileSync(file);
+  // An interrupted write must not replace the previous encrypted snapshot or leave a temporary file.
+  writeFileSync(file + '.tmp', 'stale');
+  const failed = await main.evaluate(async () => {
+    const bridge = (window as unknown as { ctrue: { saveCall(value: string): Promise<void> } }).ctrue;
+    const next = JSON.stringify({ transcript: [], answers: [{ question: 'new', text: 'new', at: Date.now() }] });
+    return bridge.saveCall(next).then(() => false, () => true);
+  });
+  expect(failed).toBe(true);
+  expect(readFileSync(file)).toEqual(bytes);
+  expect(existsSync(file + '.tmp')).toBe(false);
+  writeFileSync(file + '.tmp', 'stale');
   expect(bytes.includes(canary) || bytes.includes(Buffer.from(canary, 'utf16le'))).toBe(false);
   await app.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) if (!window.webContents.getURL().endsWith('#popup')) window.webContents.reload(); });
   await expect(main.locator('.transcript-final')).toContainText(canary);
   await main.getByRole('button', { name: 'Start fresh' }).click();
   await expect(main.locator('.transcript-final')).toHaveCount(0);
   await expect.poll(() => existsSync(file)).toBe(false);
+  expect(existsSync(file + '.tmp')).toBe(false);
+});
+
+test('main rejects unexpected fields in popup data and invalid call snapshots', async () => {
+  expect(await main.evaluate(async () => {
+    const bridge = (window as unknown as { ctrue: Record<string, (v: unknown) => Promise<unknown>> }).ctrue;
+    const denied = (p: Promise<unknown>) => p.then(() => false, () => true);
+    return Promise.all([denied(bridge.popupState({ accessToken: 'private' })),
+      denied(bridge.saveCall('not a call')), denied(bridge.requestPermission('camera'))]);
+  })).toEqual([true, true, true]);
 });
