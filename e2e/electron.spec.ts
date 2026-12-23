@@ -188,7 +188,7 @@ test('the pop-up can use only its own functions: never the OpenAI key, sign-in t
   const refused = await panel.evaluate(async () => {
     const ctrue = (window as unknown as { ctrue: Record<string, (...args: unknown[]) => Promise<unknown>> }).ctrue;
     const results: Record<string, string> = {};
-    for (const [name, args] of [['openaiKey', []], ['credentials', []], ['refresh', []], ['setOpenaiKey', [null]], ['signout', []], ['protect', [false]], ['quit', []], ['shortcuts', [{}]], ['selectSource', ['screen:1:0']], ['popupState', [{}]]] as const)
+    for (const [name, args] of [['openaiKey', []], ['call', []], ['saveCall', [null]], ['credentials', []], ['refresh', []], ['setOpenaiKey', [null]], ['signout', []], ['protect', [false]], ['quit', []], ['shortcuts', [{}]], ['selectSource', ['screen:1:0']], ['popupState', [{}]]] as const)
       results[name] = await ctrue[name](...args).then(() => 'allowed', (error: Error) => /Untrusted/.test(error.message) ? 'refused' : `failed: ${error.message}`);
     return results;
   });
@@ -213,4 +213,16 @@ test('the OpenAI key is stored only encrypted: nothing on disk holds it in plain
   const stored = files.find(file => file.endsWith('openai-key.enc'));
   expect(stored).toBeTruthy();
   if (process.platform !== 'win32') expect(statSync(stored!).mode & 0o077).toBe(0);
+});
+
+test('the current call is saved only encrypted, survives a restart, and Start fresh deletes it', async () => {
+  const canary = `callcanary${Date.now()}`, file = join(profile, 'call.enc');
+  await main.evaluate(text => (window as unknown as { ctrue: { saveCall(v: string): Promise<void> } }).ctrue.saveCall(JSON.stringify({ transcript: [{ id: 'a', text, final: true, at: Date.now() }], answers: [] })), canary);
+  const bytes = readFileSync(file);
+  expect(bytes.includes(canary) || bytes.includes(Buffer.from(canary, 'utf16le'))).toBe(false);
+  await app.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) if (!window.webContents.getURL().endsWith('#popup')) window.webContents.reload(); });
+  await expect(main.locator('.transcript-final')).toContainText(canary);
+  await main.getByRole('button', { name: 'Start fresh' }).click();
+  await expect(main.locator('.transcript-final')).toHaveCount(0);
+  await expect.poll(() => existsSync(file)).toBe(false);
 });

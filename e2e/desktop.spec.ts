@@ -550,3 +550,79 @@ test('a long call with many long answers keeps the pop-up updating (REN-7)', asy
   }
   await expect.poll(async () => String((await lastPopupState(page))?.answer).slice(0, 40), { timeout: 5_000 }).toContain('Question number 22?');
 });
+
+// Two hours of talk that ended a minute ago, as saved on this computer.
+const savedTwoHours = () => {
+  const start = Date.now() - 7260000;
+  return JSON.stringify({ transcript: Array.from({ length: 1440 }, (_, i) => ({ id: `s${i}`, final: true, at: start + i * 5000, text: i === 0 ? 'What is the CAP theorem?' : `Line ${i} of a long call about queues.` })), answers: [{ question: 'What is the CAP theorem?', text: 'Pick two of three.', at: start + 9000 }] });
+};
+test('after a restart a two-hour call is still there and all of it goes with the next question', async ({ page }) => {
+  const asked = await answers(page);
+  await demo(page, { call: savedTwoHours() });
+  await expect(page.getByText(/^Your call from .* is still here$/)).toBeVisible();
+  await question(page).fill('What was the first question you asked me?');
+  await page.getByRole('button', { name: /Generate answer/ }).click();
+  await expect(page.locator('.answer-text')).toContainText('Answer to: What was the first');
+  expect(asked[0].context).toContain('[0:00:00] What is the CAP theorem?');
+  expect(asked[0].context).toContain('Line 700 of');
+  expect(asked[0].context).toMatch(/\[2:01:\d\d\] \(now\)$/);
+  await expect.poll(async () => String((await calls(page, 'saveCall')).at(-1)?.args[0]), { timeout: 6_000 }).toContain('Answer to: What was the first');
+  await page.getByRole('button', { name: 'Start fresh' }).click();
+  await expect(page.locator('.transcript-final')).toHaveCount(0);
+  expect((await calls(page, 'saveCall')).at(-1)?.args[0]).toBeNull();
+});
+test('starting again after End session is a new call; what is typed stays', async ({ page }) => {
+  const asked = await answers(page);
+  await demo(page);
+  await question(page).fill('About the old call');
+  await page.getByRole('button', { name: /Generate answer/ }).click();
+  await expect(page.locator('.answer-text')).toContainText('About the old call');
+  await page.getByRole('button', { name: 'End session' }).click();
+  await question(page).fill('About the new call');
+  await page.getByRole('button', { name: /Start session/ }).click();
+  await expect(page.locator('.answer-text')).toHaveCount(0);
+  await expect(question(page)).toHaveValue('About the new call');
+  await page.getByRole('button', { name: /Generate answer/ }).click();
+  await expect(page.locator('.answer-text')).toContainText('About the new call');
+  expect(asked[1].context).toBe('');
+});
+test('the API takes a three-hour context and refuses more', async ({ request }) => {
+  const headers = { Authorization: 'Bearer demo' };
+  const session = await (await request.post(`${API}/sessions`, { headers, data: {} })).json();
+  const send = (length: number, model: string) => request.post(`${API}/answers`, { headers, data: { sessionId: session.id, question: 'Hi', mode: 'technical', model, context: 'x'.repeat(length) } });
+  expect((await send(300_000, 'gpt-6.2-sol')).status()).toBe(200);
+  expect((await send(10, 'gpt-6.1-sol')).status()).toBe(200); // apps installed before GPT-6.2
+  expect((await send(320_001, 'gpt-6.2-sol')).status()).toBe(400);
+});
+test('importing a resume shows its progress and result beside the button', async ({ page }) => {
+  await demo(page);
+  let ok = true;
+  await page.route(`${API}/profile/import`, async route => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    await route.fulfill({ status: ok ? 200 : 400, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(ok ? { facts: 'Built Ctrue' } : { error: 'No readable text in this file' }) });
+  });
+  await page.getByRole('button', { name: 'My profile' }).click();
+  const file = { name: 'resume.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF') }, status = page.locator('.upload-status');
+  await page.locator('.upload-label input').setInputFiles(file);
+  await expect(status).toHaveText('Reading resume.pdf…');
+  await expect(page.locator('.upload-label.is-busy')).toBeVisible();
+  await expect(status).toContainText('✓ resume.pdf imported');
+  ok = false;
+  await page.locator('.upload-label input').setInputFiles(file);
+  await expect(status).toHaveText('✕ No readable text in this file');
+});
+test('a clicked button says what happened, and errors stay in view on a scrolled page', async ({ page }) => {
+  await demo(page);
+  await page.getByRole('button', { name: 'Preferences' }).click();
+  await page.getByRole('button', { name: 'Save shortcuts' }).click();
+  await expect(page.getByRole('button', { name: '✓ Saved' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save shortcuts' })).toBeVisible();
+  await page.getByRole('button', { name: 'Check for updates' }).click();
+  await expect(page.getByRole('button', { name: '✓ Up to date' })).toBeVisible();
+  await page.getByLabel('Your OpenAI API key').fill('wrong');
+  await page.getByRole('button', { name: 'Save key' }).click();
+  await expect(page.getByRole('button', { name: '✕ Failed' })).toBeVisible();
+  await page.locator('main').evaluate(main => main.scrollTo(0, main.scrollHeight));
+  await expect(page.getByRole('alert')).toBeInViewport();
+});

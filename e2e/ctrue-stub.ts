@@ -12,6 +12,7 @@ export type StubOptions = {
   updateEnabled?: boolean;
   latest?: string | null;
   platform?: string;
+  call?: string | null;
 };
 export const SHORTCUTS = { capture: 'CommandOrControl+L', screenshot: 'CommandOrControl+J', collect: 'CommandOrControl+Shift+J', answer: 'CommandOrControl+Enter', hide: 'CommandOrControl+H', next: 'Alt+Shift+N', previous: 'Alt+Shift+B' };
 
@@ -49,6 +50,7 @@ export async function installCtrue(page: Page, options: StubOptions = {}) {
         if (value !== null && !/^sk-[A-Za-z0-9_-]{20,300}$/.test(value.trim())) throw fail('set-openai-key', 'That does not look like an OpenAI API key (it should start with sk-).');
         openaiKey = value; calls.push({ name: 'setOpenaiKey', args: [value === null ? null : 'sk-…'] });
       },
+      call: async () => options.call ?? null, saveCall: record('saveCall'),
       permissions: async () => options.permissions ?? { screen: 'granted', microphone: 'granted' },
       requestPermission: record('requestPermission'), relaunch: record('relaunch'),
       minimize: record('minimize'), maximize: record('maximize'), quit: record('quit'), openLogin: record('openLogin'), openAccount: record('openAccount'),

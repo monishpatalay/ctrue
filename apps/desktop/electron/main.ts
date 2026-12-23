@@ -1,5 +1,5 @@
 import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, session, shell, systemPreferences, Tray } from 'electron';
-import { readFile, writeFile, unlink } from 'node:fs/promises';
+import { readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { keepArrowPointer } from './cursor';
@@ -42,6 +42,8 @@ async function checkForNewRelease(): Promise<string | null> {
 const tokensPath = () => path.join(app.getPath('userData'), 'credentials.enc');
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
 const openaiKeyPath = () => path.join(app.getPath('userData'), 'openai-key.enc');
+const callPath = () => path.join(app.getPath('userData'), 'call.enc');
+let callWrites: Promise<unknown> = Promise.resolve();
 function emit(action: string, payload?: unknown) { window?.webContents.send('ctrue:event', { action, payload }); }
 function restore() { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
 // The pop-up appears where it was last dragged to, or the first time (or if that display is gone) at the top right of
@@ -280,6 +282,21 @@ else {
       if (typeof value !== 'string' || !/^sk-[A-Za-z0-9_-]{20,300}$/.test(value.trim())) throw new Error('That does not look like an OpenAI API key (it should start with sk-).');
       if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('OS secure storage is unavailable, so the key cannot be saved.');
       await writeFile(openaiKeyPath(), safeStorage.encryptString(value.trim()), { mode: 0o600 });
+    });
+    // The current call's transcript and answers, encrypted by the OS, so a crash or restart does not lose them. Writes run
+    // one at a time and replace the file whole, so a clear is never undone and a crash mid-write keeps the last copy.
+    ipc('ctrue:call', async () => { try { return safeStorage.decryptString(await readFile(callPath())); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; } });
+    ipc('ctrue:save-call', value => {
+      if (value !== null && (typeof value !== 'string' || value.length > 8_000_000)) throw new Error('Invalid call.');
+      const write = async () => {
+        if (value === null) { try { await unlink(callPath()); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } return; }
+        if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('OS secure storage is unavailable, so this call is kept only until Ctrue closes.');
+        await writeFile(`${callPath()}.tmp`, safeStorage.encryptString(value), { mode: 0o600 });
+        await rename(`${callPath()}.tmp`, callPath());
+      };
+      const result = callWrites.catch(() => {}).then(write);
+      callWrites = result;
+      return result;
     });
     // First-run permissions: report status, prompt, and open the exact System Settings pane so the user only flips a switch.
     const privacyPane = (pane: 'screen' | 'microphone') => shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane === 'screen' ? 'Privacy_ScreenCapture' : 'Privacy_Microphone'}`);

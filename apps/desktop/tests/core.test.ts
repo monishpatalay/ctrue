@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { defaultShortcuts, isNewerVersion, parseHandoff, trustedService, validateShortcuts } from '../electron/security';
-import { acceleratorFrom, formatTime, heardSince, isEnglish, isFiller, isNewProblem, parseMarkdown, prettyShortcut, readEvents, recentSpeech, updateTranscript } from '../src/api';
+import { acceleratorFrom, callContext, formatTime, heardSince, isEnglish, isFiller, isNewProblem, parseMarkdown, prettyShortcut, readEvents, recentSpeech, savedCall, updateTranscript, type Transcript } from '../src/api';
 import { encodePCM16 } from '../public/pcm-worklet.js';
 import { buildCode, resumeContext, stepsMatchFinal, type WalkStep } from '../src/steps';
 
@@ -188,4 +188,41 @@ test('speech in another script never shows, not even while it is still being spo
   const english = updateTranscript([], 'final', 'a', 'What is a queue?');
   assert.deepEqual(updateTranscript(english, 'partial', 'b', 'तुम क्या'), english);
   assert.equal(updateTranscript(updateTranscript(english, 'partial', 'c', 'And then '), 'partial', 'c', 'कुछ').length, 1);
+});
+
+// A steady call: one 13-word line every 5 seconds (about 150 words a minute) and an answer every 3 minutes.
+const steadyCall = (minutes: number) => {
+  let transcript: Transcript[] = [];
+  for (let i = 0; i < minutes * 12; i++) transcript = updateTranscript(transcript, 'final', `t${i}`, i === 0 ? 'First question, how does a hash map handle collisions in practice?' : `Line ${i} of the call talks about caching, queues and other everyday things.`, i * 5000);
+  const answers = Array.from({ length: Math.floor(minutes / 3) }, (_, i) => ({ question: `Question ${i}?`, text: 'A spoken answer. '.repeat(50), at: i * 180000 + 60000 }));
+  return { transcript, answers };
+};
+test('a three-hour call goes to the AI whole, in order and with times', () => {
+  for (const minutes of [90, 120, 180]) {
+    const call = steadyCall(minutes), context = callContext(call, minutes * 60000);
+    assert.equal(call.transcript.length, minutes * 12);
+    assert.ok(context.length < 300000 && !context.includes('left out'), `${minutes} min: ${context.length}`);
+    assert.ok(context.startsWith('[0:00:00] First question, how does a hash map'));
+    assert.ok(context.endsWith(`[${Math.floor(minutes / 60)}:${minutes % 60 ? '30' : '00'}:00] (now)`));
+    assert.ok(context.indexOf('Question 0?') < context.indexOf('Line 40 '));
+  }
+});
+test('the context only grows at its end, so the part already read stays cacheable', () => {
+  const call = steadyCall(30), before = callContext(call, 1800000).replace(/\n[^\n]*\(now\)$/, '');
+  const more = { ...call, transcript: updateTranscript(call.transcript, 'final', 'next', 'One more line.', 1800000) };
+  assert.ok(callContext(more, 1805000).startsWith(before));
+});
+test('past the limit the opening and the newest part of the call stay', () => {
+  const context = callContext(steadyCall(180), 10800000, 20000);
+  assert.equal(context.length, 20000);
+  assert.match(context, /First question/); assert.match(context, /left out/); assert.match(context, /Line 2159 /);
+});
+test('unfinished speech is left out and an empty call has no context', () => {
+  assert.equal(callContext({ transcript: updateTranscript([], 'partial', 'a', 'What is', 0), answers: [] }), '');
+});
+test('a saved call returns within 24 hours of its last line, and never when stale or malformed', () => {
+  const call = steadyCall(6), saved = JSON.stringify(call), last = 71 * 5000;
+  assert.deepEqual(savedCall(saved, last + 23 * 3600000), call);
+  assert.equal(savedCall(saved, last + 25 * 3600000), null);
+  for (const bad of [null, '', '{', '{}', '{"transcript":[],"answers":[]}', '{"transcript":[{"id":1}],"answers":[]}', '{"transcript":[null],"answers":[]}']) assert.equal(savedCall(bad, 0), null);
 });

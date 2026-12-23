@@ -38,7 +38,36 @@ export function updateTranscript(previous: Transcript[], type: string, id: strin
   const item = { id, text: type === 'partial' ? (entry?.text || '') + text : text, final: type === 'final', at: now };
   // Speech in another script is dropped as soon as it shows, so it is never seen in "Hearing…" either.
   if (!isEnglish(item.text)) return previous.filter(t => t.id !== id);
-  return (entry ? previous.map(t => t.id === id ? item : t) : [...previous, item]).slice(-200);
+  return (entry ? previous.map(t => t.id === id ? item : t) : [...previous, item]).slice(-MAX_LINES);
+}
+// Over three hours of steady talk, at one line every two seconds.
+const MAX_LINES = 6000;
+// About three hours of speech and answers; the API accepts a little more.
+export const MAX_CONTEXT = 300000;
+export type Answer = { question: string; text: string; at: number };
+export type Call = { transcript: Transcript[]; answers: Answer[] };
+// The whole call as one timeline for the AI. Lines are only ever added at the end, so OpenAI can reuse (and discount)
+// the part it has already read; the current time therefore goes last. Past the limit, the opening and the newest part
+// stay and the middle goes, since people refer back to how a call began.
+export function callContext({ transcript, answers }: Call, now = Date.now(), max = MAX_CONTEXT): string {
+  const lines = [...transcript.filter(t => t.final).map(t => ({ at: t.at, text: t.text.trim() })), ...answers.map(a => ({ at: a.at, text: `Ctrue answered "${a.question}":\n${a.text}` }))].sort((a, b) => a.at - b.at);
+  if (!lines.length) return '';
+  const clock = (at: number) => { const s = Math.max(0, Math.floor((at - lines[0].at) / 1000)), two = (n: number) => String(n).padStart(2, '0'); return `[${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}]`; };
+  const all = [...lines.map(line => `${clock(line.at)} ${line.text}`), `${clock(now)} (now)`].join('\n');
+  if (all.length <= max) return all;
+  const gap = '\n[… part of the call left out …]\n', opening = Math.floor(max / 5);
+  return all.slice(0, opening) + gap + all.slice(opening + gap.length - max);
+}
+// A call saved on this computer, or null when it is unreadable or was last added to over 24 hours ago.
+const KEEP_CALL_MS = 24 * 60 * 60 * 1000;
+export function savedCall(value: string | null, now = Date.now()): Call | null {
+  try {
+    const { transcript, answers } = JSON.parse(value || 'null') as Call;
+    const timed = (item: { at: number; text: string }) => Number.isFinite(item.at) && typeof item.text === 'string';
+    if (![...transcript, ...answers].every(timed) || !transcript.every(t => typeof t.id === 'string') || !answers.every(a => typeof a.question === 'string')) return null;
+    const last = Math.max(...[...transcript, ...answers].map(item => item.at));
+    return now - last <= KEEP_CALL_MS && Number.isFinite(last) ? { transcript, answers } : null;
+  } catch { return null; }
 }
 // During a walkthrough, decides whether a spoken question is a new problem or a follow-up about the current one.
 // ponytail: keyword match. A follow-up phrased like a new task ("design a cache for this") starts a new walkthrough.

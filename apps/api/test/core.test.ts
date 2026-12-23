@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {deflateRawSync} from 'node:zlib';
-import {AudioBudget,DemoStore,Handoffs,StepScanner,docxSize,imageData,openaiKey,prompt,toWalkStep,usage,MODELS,uuid,walkPrompt} from '../src/core.js';
+import {AudioBudget,DemoStore,Handoffs,StepScanner,docxSize,imageData,openaiKey,prompt,toWalkStep,usage,MODELS,uuid,walkPrompt,currentModel} from '../src/core.js';
 test('lease expiry caps disconnected charges; pause/resume/end are idempotent',()=>{
   let now=0;const store=new DemoStore(()=>now),first=store.action(null,'start');
   assert.equal(store.action(null,'start').id,first.id);
@@ -146,6 +146,13 @@ test('spoken answers stay conversational and only run long when asked to elabora
 test('usage counts tokens and prices cached input at the cached rate',()=>{
   assert.deepEqual(usage('gpt-4.1-mini',1_000_000,500_000,1_000_000),{tokens:2_000_000,dollars:0.2+0.05+1.6});
   assert.deepEqual(usage('unknown-model',10,0,5),{tokens:15,dollars:null});
+});
+test('input written to the cache is priced at its 25% premium',()=>{
+  assert.equal(usage('gpt-6.2-sol',1_000_000,0,0,1_000_000).dollars,2.5);
+});
+test('an installed app still asking for GPT-6.1 Sol gets GPT-6.2 Sol',()=>{
+  assert.equal(currentModel('gpt-6.1-sol'),'gpt-6.2-sol');assert.equal(currentModel('gpt-4.1-mini'),'gpt-4.1-mini');
+  assert(MODELS.includes(currentModel('gpt-6.1-sol')));assert(!MODELS.includes('gpt-6.1-sol'));
 });
 test('every pickable model has a price, so the spending counter never shows a blank',()=>{
   for(const model of MODELS)assert.notEqual(usage(model,1,0,1).dollars,null);

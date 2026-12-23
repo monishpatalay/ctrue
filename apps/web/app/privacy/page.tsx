@@ -21,8 +21,8 @@ export default function Privacy() {
     <h2>What we process but do not store</h2>
     <ul>
       <li><strong>Audio.</strong> While you are listening, your computer&rsquo;s audio (and your microphone, only if you turn it on) is streamed to our server and on to OpenAI to be transcribed.</li>
-      <li><strong>Screenshots and questions.</strong> When you ask for an answer, your question, any screenshots you attach, recent transcript text and your saved profile facts are sent to OpenAI to generate it.</li>
-      <li><strong>Transcripts and answers.</strong> These are shown in the app and held in its memory. They are cleared when you clear the session context or close the app.</li>
+      <li><strong>Screenshots and questions.</strong> When you ask for an answer, your question, any screenshots you attach, the transcript and answers from the current call, and your saved profile facts are sent to OpenAI to generate it.</li>
+      <li><strong>Transcripts and answers.</strong> The current call is saved only on your computer, encrypted by your operating system, so a restart does not lose it. It is deleted when you clear it, sign out or start a new call after ending one. A call left alone for 24 hours is deleted the next time Ctrue opens. Screenshots are never saved.</li>
     </ul>
     <p>We do not save audio, screenshots, transcripts or answers on our servers. OpenAI processes what we send under its own terms and retention policies.</p>
 

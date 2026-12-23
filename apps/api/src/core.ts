@@ -168,8 +168,14 @@ export class StepScanner{
   }
 }
 // USD per million tokens: input, cached input, output. ponytail: hand-kept from OpenAI's price page; update when prices or models change. Terra's cached rate is assumed (half of Sol's); OpenAI's page did not confirm it.
-const PRICES:Record<string,[number,number,number]>={'gpt-4.1-mini':[0.4,0.1,1.6],'gpt-6.1-terra':[1,0.05,5],'gpt-6.1-sol':[2,0.1,10],'gpt-4o-mini-transcribe':[1.25,1.25,5]};
+const PRICES:Record<string,[number,number,number]>={'gpt-4.1-mini':[0.4,0.1,1.6],'gpt-6.1-terra':[1,0.05,5],'gpt-6.2-sol':[2,0.1,10],'gpt-4o-mini-transcribe':[1.25,1.25,5]};
+// Input newly written to OpenAI's cache costs 1.25x (GPT-6.2 Sol: $2.50 against $2); models without that charge report none.
+const CACHE_WRITE_EXTRA=0.25;
 // What one OpenAI call used; dollars is null for a model missing from PRICES.
-export function usage(model:string,input=0,cached=0,output=0){const p=PRICES[model];return {tokens:input+output,dollars:p?((input-cached)*p[0]+cached*p[1]+output*p[2])/1e6:null};}
+export function usage(model:string,input=0,cached=0,output=0,written=0){const p=PRICES[model];return {tokens:input+output,dollars:p?((input-cached)*p[0]+written*p[0]*CACHE_WRITE_EXTRA+cached*p[1]+output*p[2])/1e6:null};}
 // The answer models a user may pick in Preferences; each was checked to take screenshots and the walkthrough's JSON schema.
-export const MODELS=['gpt-4.1-mini','gpt-6.1-terra','gpt-6.1-sol'];
+export const MODELS=['gpt-4.1-mini','gpt-6.1-terra','gpt-6.2-sol'];
+// Installed apps from before GPT-6.2 still ask for the model it replaced; they get the new one instead of an error.
+export const currentModel=(model:string)=>model==='gpt-6.1-sol'?'gpt-6.2-sol':model;
+// About three hours of call (speech plus answers), with room over the 300,000 characters the app sends.
+export const MAX_CONTEXT=320000;

@@ -53,3 +53,26 @@ html,body,#root{height:100%}
 .titlebar-spend{margin-left:auto;font-size:11px;color:#8c9b8e;font-variant-numeric:tabular-nums;white-space:nowrap}
 .model-select{width:100%;margin:6px 0 14px;padding:9px 10px;background:#0f130f;color:inherit;border:1px solid var(--line);border-radius:8px}
 .model-row{display:flex;align-items:center;gap:12px;margin:-10px 0 22px}.model-row .model-select{flex:1;max-width:440px;margin:0}
+/* Every button answers the click: it presses in, spins while it works, then says what happened. */
+button,.upload-label{transition:transform .12s ease-out,filter .12s ease-out}
+button:active:not(:disabled),.upload-label:active{transform:scale(.97);filter:brightness(1.25)}
+.is-busy::after{content:"";display:inline-block;width:.8em;height:.8em;margin-left:8px;vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+.icon-button.is-busy{font-size:0}
+.icon-button.is-busy::after{width:12px;height:12px;margin:0}
+button.is-busy:disabled{opacity:.75;cursor:progress}
+button.is-done:disabled,button.is-failed:disabled{opacity:1}
+button.is-done{outline:1px solid var(--lime);outline-offset:1px}
+button.is-failed{outline:1px solid #e5aa99;outline-offset:1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){button,.upload-label{transition:none}button:active:not(:disabled),.upload-label:active{transform:none}.is-busy::after{animation-duration:3s}}
+/* Messages stay in view however far the page is scrolled. */
+.alerts{position:sticky;top:0;z-index:5}
+.alerts .alert{box-shadow:0 8px 20px #0008}
+.upload-row{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.upload-row .upload-label{position:relative}
+/* The browser's own "No file chosen" would contradict the status beside it; the input still takes focus and drops. */
+.upload-row .upload-label input{position:absolute;inset:0;width:100%;max-width:none;height:100%;margin:0;opacity:0;cursor:pointer}
+.upload-row .upload-label:focus-within{outline:2px solid var(--lime);outline-offset:3px}
+.upload-status{font-size:11px;line-height:1.6;color:#abc991}
+.upload-status.failed{color:#e5aa99}
+.transcript .chosen{background:#24331d;color:#d8f1b6}

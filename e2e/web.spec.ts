@@ -31,7 +31,7 @@ test('the home page leads to the download and the workspace', async ({ page }) =
 test('legal pages render, and the contact line says when no address is configured', async ({ page }) => {
   for (const path of ['/privacy', '/terms']) {
     await page.goto(path);
-    await expect(page.getByText('Last updated October 13, 2026')).toBeVisible();
+    await expect(page.getByText('Last updated December 22, 2026')).toBeVisible();
     await expect(page.getByText('Contact details will be published here before launch.')).toBeVisible();
   }
 });

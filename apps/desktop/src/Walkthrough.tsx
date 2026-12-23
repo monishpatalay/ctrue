@@ -1,3 +1,4 @@
+import { Button } from './Button';
 import { Markdown } from './Markdown';
 import { stepsMatchFinal, type WalkStep } from './steps';
 
@@ -26,7 +27,7 @@ export function Walkthrough({ steps, index, onIndex, loading, error, onRetry, on
         <div className="eyebrow">{step.kind === 'final' ? 'COMPLETE SOLUTION' : step.phase === 'design' ? 'ADD THIS' : 'WRITE THIS'}{step.action === 'replace' ? <span className="walk-tag replace">Replace</span> : step.action === 'add' && step.kind === 'step' ? <span className="walk-tag">Add</span> : null}</div>
         {step.action === 'replace' && step.replaces && <><p className="fine-print">Replace these lines:</p><pre className="walk-old"><code>{step.replaces}</code></pre><p className="fine-print">With:</p></>}
         <pre><code>{step.code}</code></pre>
-        <button className="ghost walk-copy" onClick={() => void navigator.clipboard.writeText(step.code!).catch(() => {})}>Copy code</button>
+        <Button key={index} className="ghost walk-copy" done="Copied" onClick={() => navigator.clipboard.writeText(step.code!)}>Copy code</Button>
       </section>}
       {step.why && <p className="walk-why"><strong>Why:</strong> {step.why}</p>}
       {step.breaks && <p className="walk-why"><strong>Without it:</strong> {step.breaks}</p>}
@@ -37,7 +38,7 @@ export function Walkthrough({ steps, index, onIndex, loading, error, onRetry, on
     {error && <div className="walk-error" role="alert"><span>{error}</span><button className="secondary" onClick={onRetry}>{steps.length ? 'Retry from here' : 'Retry'}</button></div>}
     <div className="answer-actions walk-nav">
       <button className="secondary" disabled={index <= 0} onClick={() => onIndex(index - 1)}>← Previous</button>
-      <button className="ghost" disabled={!step || explaining || loading} title={loading ? 'Available once all steps are ready' : undefined} onClick={onExplain}>Explain this step</button>
+      <Button className="ghost" working={explaining} disabled={!step || explaining || loading} title={loading ? 'Available once all steps are ready' : undefined} onClick={onExplain}>Explain this step</Button>
       {loading ? <button className="ghost" onClick={onCancel}>■ Cancel</button> : null}
       <button className="primary" disabled={last} onClick={() => onIndex(index + 1)}>Next →</button>
     </div>
