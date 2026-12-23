@@ -60,6 +60,8 @@ export function callContext({ transcript, answers }: Call, now = Date.now(), max
 }
 // A call saved on this computer, or null when it is unreadable or was last added to over 24 hours ago.
 const KEEP_CALL_MS = 24 * 60 * 60 * 1000;
+// The renderer stamps lines and the main process checks them; on Windows their clocks can differ by a few ms.
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
 export function savedCall(value: string | null, now = Date.now()): Call | null {
   try {
     const call = JSON.parse(value || 'null') as Call;
@@ -76,7 +78,7 @@ export function savedCall(value: string | null, now = Date.now()): Call | null {
       if (typeof a.question !== 'string' || typeof a.text !== 'string' || !Number.isFinite(a.at) || Object.keys(a).length !== 3) return null;
       last = Math.max(last, a.at);
     }
-    return last <= now && now - last <= KEEP_CALL_MS ? call : null;
+    return last - now <= CLOCK_SKEW_MS && now - last <= KEEP_CALL_MS ? call : null;
   } catch { return null; }
 }
 // During a walkthrough, decides whether a spoken question is a new problem or a follow-up about the current one.

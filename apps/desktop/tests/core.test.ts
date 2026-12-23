@@ -233,6 +233,9 @@ test('recovery rejects invalid records and remembers an ended call', () => {
   assert.deepEqual(savedCall(JSON.stringify(call), 101), call);
   for (const bad of [{ ended: 'no' }, { transcript: [{ ...transcript[0], final: false }] }, { screenshots: ['private'] }])
     assert.equal(savedCall(JSON.stringify({ ...call, ...bad }), 101), null);
+  // A line stamped a few ms ahead (another process's clock) is kept; one far in the future is not.
+  assert.deepEqual(savedCall(JSON.stringify(call), 95), call);
+  assert.equal(savedCall(JSON.stringify(call), 100 - 6 * 60 * 1000), null);
 });
 test('shortcut settings reject unknown fields, repeated modifiers and edit shortcuts', () => {
   for (const bad of [{ extra: 'private' }, { capture: 'Control+Control+K' }, { capture: 'CommandOrControl+V' }, { capture: 'Control+C' }, []])
