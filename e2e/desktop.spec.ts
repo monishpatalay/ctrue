@@ -626,3 +626,28 @@ test('a clicked button says what happened, and errors stay in view on a scrolled
   await page.locator('main').evaluate(main => main.scrollTo(0, main.scrollHeight));
   await expect(page.getByRole('alert')).toBeInViewport();
 });
+
+test('a walkthrough that stops early is finished by itself, keeping the steps already shown', async ({ page }) => {
+  const asked = await answers(page, (_, index) => [...(index ? STEPS.slice(2) : STEPS.slice(0, 2)).map(step => ['step', step] as [string, unknown]), ['done', {}]]);
+  await demo(page);
+  await mode(page, 'Walkthrough');
+  await question(page).fill('Two sum');
+  await page.getByRole('button', { name: /Start walkthrough/ }).click();
+  await expect(page.getByText('Walkthrough ready.')).toBeVisible();
+  await expect(page.getByText('Step 1 of 3')).toBeVisible();
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toMatchObject({ question: 'Two sum', mode: 'walkthrough' });
+  expect(asked[1].context).toContain('Hash map');
+});
+test('a walkthrough that never finishes stops after three tries, says so, and Retry goes on', async ({ page }) => {
+  const asked = await answers(page, (_, index) => [...(index === 0 ? STEPS.slice(0, 2) : index === 3 ? STEPS.slice(2) : []).map(step => ['step', step] as [string, unknown]), ['done', {}]]);
+  await demo(page);
+  await mode(page, 'Walkthrough');
+  await question(page).fill('Two sum');
+  await page.getByRole('button', { name: /Start walkthrough/ }).click();
+  await expect(page.locator('.walk-error')).toContainText('stopped before the final solution');
+  expect(asked).toHaveLength(3);
+  await page.getByRole('button', { name: 'Retry from here' }).click();
+  await expect(page.getByText('Step 1 of 3')).toBeVisible();
+  await expect(page.locator('.walk-error')).toHaveCount(0);
+});

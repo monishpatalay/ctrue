@@ -105,7 +105,9 @@ export async function realAI({ databaseUrl, authBase, token }) {
     }
     // The API allows 12 answers a minute per user and this run asks more, so let the minute pass first.
     await new Promise(resolve => setTimeout(resolve, 60_000));
-    const walk = await ask('Walkthrough (Python)', { question: 'Two sum: return indices of the two numbers in nums that add up to target.', mode: 'walkthrough', topic: 'coding', language: 'Python' });
+    // As the desktop does: a walkthrough that stops before its final solution is asked to go on, twice at most.
+    const walk = { steps: [] };
+    for (let tries = 0; tries < 3 && !walk.steps.some(step => step.kind === 'final'); tries++) walk.steps.push(...(await ask(`Walkthrough (Python)${tries ? `, continued ${tries}` : ''}`, { context: tries ? `Steps already delivered (continue after these; do not repeat them):\n${JSON.stringify(walk.steps)}` : '', question: 'Two sum: return indices of the two numbers in nums that add up to target.', mode: 'walkthrough', topic: 'coding', language: 'Python' })).steps);
     assert(walk.steps.length >= 3 && walk.steps.some(step => step.kind === 'final' && step.code), `walkthrough had ${walk.steps.length} steps and no final code`);
 
     // Transcription: a spoken question at live speed, then silence, which must be cleared rather than transcribed.

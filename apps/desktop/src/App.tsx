@@ -21,6 +21,8 @@ const modes: { value: Mode; title: string; icon: string; detail: string }[] = [
 const ANSWER_AFTER_QUIET_MS = 1800;
 // A screenshot taken while listening is answered together with what was said this recently.
 const RECENT_SPEECH_MS = 20000;
+// One request for a walkthrough, plus two to finish it when it stops early.
+const WALK_TRIES = 3;
 // On macOS the window has native close, minimize and zoom buttons; elsewhere the title bar draws its own.
 const nativeFrame = !!window.ctrue && /Mac/.test(navigator.platform);
 function message(error: unknown) { return error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : 'An unexpected error occurred.'; }
@@ -427,13 +429,18 @@ export function App() {
       const current = await ensureSession();
       if (controller.signal.aborted) return false;
       const ownKey = await window.ctrue?.openaiKey();
-      const response = await request('/answers', { method: 'POST', headers: ownKey ? { 'X-OpenAI-Key': ownKey } : undefined, body: JSON.stringify({ sessionId: current.id, question: text, model, mode: 'walkthrough', topic: kind, language, ...(pictures.length ? { images: pictures } : {}), context: resumeContext(stepsRef.current) }), signal: controller.signal });
-      await readEvents(response, (event, value) => {
-        if (authEpoch.current !== signIn || controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-        if (event === 'usage') { addSpend(value); return; }
-        if (event === 'step') { stepsRef.current = [...stepsRef.current, value as unknown as WalkStep]; setSteps(stepsRef.current); }
-      });
+      // The model sometimes stops before the final solution (GPT-4.1 mini, about one time in four); ask it to go on.
+      const finished = () => stepsRef.current.some(step => step.kind === 'final');
+      for (let tries = 0; tries < WALK_TRIES && !finished(); tries++) {
+        const response = await request('/answers', { method: 'POST', headers: ownKey ? { 'X-OpenAI-Key': ownKey } : undefined, body: JSON.stringify({ sessionId: current.id, question: text, model, mode: 'walkthrough', topic: kind, language, ...(pictures.length ? { images: pictures } : {}), context: resumeContext(stepsRef.current) }), signal: controller.signal });
+        await readEvents(response, (event, value) => {
+          if (authEpoch.current !== signIn || controller.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+          if (event === 'usage') { addSpend(value); return; }
+          if (event === 'step') { stepsRef.current = [...stepsRef.current, value as unknown as WalkStep]; setSteps(stepsRef.current); }
+        });
+      }
       if (authEpoch.current !== signIn) return false;
+      if (!finished()) { setWalkError('The AI stopped before the final solution. Completed steps are kept; press Retry to continue.'); return false; }
       setNotice('Walkthrough ready. Check each step before using it.');
       return true;
     } catch (cause) {
